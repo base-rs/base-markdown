@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/contract.rs` that write a tree that is not normalized (`super`).
 
@@ -16,66 +16,70 @@ use base_markdown::{
     to_markdown, Committed, CompileOptions, Document, InsertOptions, LineWrapping, MarkdownOptions,
     NodeId, NodeRef, ParseOptions,
 };
-use support::fixture::{canonical, canonical_merging_soft_breaks};
+use support::fixture::canonical;
 use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::round_trip::{self, round_trip, Outcome};
 use support::session::{commit_unchanged, edit, Read, Tree};
 use support::unchanged_by_normalize;
 
-/// A hard break holds its line ending, so a soft break right after a built one, which the parser gave before 0.6, is a second line ending, which normalizing joins into it, as it joins a soft break after a soft break (#492): each shape is then written as one break, and renders and reads as what it reads back as, a hard break with the soft break or without. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
+/// A hard break holds its line ending, so text right after a built one that starts with a line ending, which only an edit gives, holds a second line ending, which the writer writes `&#xA;` there, as one written as it is would end the paragraph (#492). It is content, which normalizing keeps, as it keeps it after a line ending in text: each shape renders and reads back as it is.
 #[test]
-fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+fn clause_3_3_a_line_ending_after_a_built_hard_break_stays() {
+    // Each shape, what it is written as, and whether normalizing leaves it as it is.
     let shapes = [
-        (vec![EventKind::HardBreak, soft(), text("~")], "\\\n\\~\n"),
-        (vec![EventKind::HardBreak, text("~")], "\\\n\\~\n"),
-        // A second soft break joins into the first, as the parser gives none (#492).
         (
-            vec![EventKind::HardBreak, soft(), soft(), text("~")],
-            "\\\n\\~\n",
+            vec![EventKind::HardBreak, text("\n"), text("~")],
+            "\\\n&#xA;\\~\n",
+            false,
+        ),
+        (vec![EventKind::HardBreak, text("~")], "\\\n\\~\n", true),
+        (
+            vec![EventKind::HardBreak, text("\n"), text("\n"), text("~")],
+            "\\\n&#xA;\n\\~\n",
+            false,
         ),
         (
             vec![
                 EventKind::Start(Tag::Delete),
                 EventKind::HardBreak,
                 EventKind::End(TagKind::Delete),
-                soft(),
+                text("\n"),
                 text("~"),
             ],
-            "\\\n\\~\n",
+            "\\\n&#xA;\\~\n",
+            false,
         ),
         (
             vec![
                 EventKind::HardBreak,
                 EventKind::Start(Tag::Strong),
-                soft(),
+                text("\n"),
                 EventKind::End(TagKind::Strong),
                 text("&*"),
             ],
-            "\\\n&\\*\n",
+            "\\\n&#xA;&\\*\n",
+            false,
         ),
         (
             vec![
                 EventKind::HardBreak,
                 EventKind::Start(Tag::Emphasis),
-                soft(),
+                text("\n"),
                 text("~"),
                 EventKind::End(TagKind::Emphasis),
             ],
-            "\\\n*\\~*\n",
+            "\\\n&#xA;*\\~*\n",
+            false,
         ),
-        (vec![EventKind::HardBreak, text("\n~")], "\\\n&#xA;\\~\n"),
+        (
+            vec![EventKind::HardBreak, text("\n~")],
+            "\\\n&#xA;\\~\n",
+            true,
+        ),
     ];
-    for (kinds, written) in shapes {
-        let soft_break = kinds
-            .iter()
-            .any(|kind| matches!(kind, EventKind::SoftBreak(_)));
+    for (kinds, written, unchanged) in shapes {
         let document = built_paragraph(kinds, unsettled);
-        assert_eq!(
-            unchanged_by_normalize(&document),
-            !soft_break,
-            "{written:?}"
-        );
+        assert_eq!(unchanged_by_normalize(&document), unchanged, "{written:?}");
         let normalized = support::normalized(document.clone());
         assert!(unchanged_by_normalize(&normalized), "{:?}", written);
         assert_eq!(to_markdown(&normalized).unwrap(), written);
@@ -90,61 +94,51 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
             written
         );
     }
-    // A hard break renders its line ending, with the soft break joined into it or without one,
-    // and the text after it the line ending it holds; unnormalized, the soft break is a second.
+    // A hard break renders its line ending, and the text after it the line ending it holds.
     let normalized =
         |kinds| built_paragraph(kinds, |editor| support::normalized(unsettled(editor)));
+    assert_eq!(
+        round_trip::html(&normalized(vec![EventKind::HardBreak, text("~")])),
+        "<p><br />\n~</p>"
+    );
     for kinds in [
-        vec![EventKind::HardBreak, text("~")],
-        vec![EventKind::HardBreak, soft(), text("~")],
+        vec![EventKind::HardBreak, text("\n~")],
+        vec![EventKind::HardBreak, text("\n"), text("~")],
     ] {
-        assert_eq!(round_trip::html(&normalized(kinds)), "<p><br />\n~</p>");
+        assert_eq!(round_trip::html(&normalized(kinds)), "<p><br />\n\n~</p>");
     }
-    assert_eq!(
-        round_trip::html(&normalized(vec![EventKind::HardBreak, text("\n~")])),
-        "<p><br />\n\n~</p>"
-    );
-    assert_eq!(
-        built_paragraph(vec![EventKind::HardBreak, soft(), text("~")], |editor| {
-            round_trip::html(&unsettled(editor))
-        }),
-        "<p><br />\n\n~</p>"
-    );
     // Its text is one line ending too, as a parsed one's is.
     let parsed = parse("a\\\nb\n");
     let resolution = parsed.resolve();
     assert_eq!(resolution.at(parsed.root()).unwrap().text_content(), "a\nb");
-    for kinds in [
-        vec![text("a"), EventKind::HardBreak, text("b")],
-        vec![text("a"), EventKind::HardBreak, soft(), text("b")],
+    for (kinds, content) in [
+        (vec![text("a"), EventKind::HardBreak, text("b")], "a\nb"),
+        (
+            vec![text("a"), EventKind::HardBreak, text("\n"), text("b")],
+            "a\n\nb",
+        ),
     ] {
         let built = normalized(kinds);
         let resolution = built.resolve();
-        assert_eq!(resolution.at(built.root()).unwrap().text_content(), "a\nb");
+        assert_eq!(resolution.at(built.root()).unwrap().text_content(), content);
     }
 }
 
-/// A soft break that ends an inline document, which normalizing keeps, is written `&#xA;`,
-/// which a `www.` or scheme literal before it would take, so such a literal is not written bare
-/// there, nor before text that ends a paragraph in a line ending, which an edit gives; an email,
-/// which ends before `&`, is (#347).
+/// A line ending in text that ends an inline document or a paragraph, which normalizing keeps, is
+/// written `&#xA;`, which a `www.` or scheme literal before it would take, so such a literal is not
+/// written bare there; an email, which ends before `&`, is (#347).
 #[test]
 fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
     let read_back = |document: &Document<&str>, inline: bool| {
         let output = to_markdown(document).unwrap();
         let read = normalized(&output);
-        // A soft break that ends an inline document reads back as text that holds it (3.3).
-        let mut expected = canonical_merging_soft_breaks(document);
+        // The root's phrasing reads back as a paragraph's.
+        let mut expected = canonical(document);
         if inline {
             expected.insert(1, "Paragraph".into());
             expected.insert(expected.len() - 1, "End(Paragraph)".into());
         }
-        assert_eq!(
-            canonical_merging_soft_breaks(&read),
-            expected,
-            "{:?}",
-            output
-        );
+        assert_eq!(canonical(&read), expected, "{:?}", output);
         assert_eq!(to_markdown(&read).unwrap(), output);
         output
     };
@@ -153,18 +147,12 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         ("https://a.b c", "<https://a.b>&#xA;\n"),
         ("x@y.z c", "x@y.z&#xA;\n"),
     ] {
-        // A soft break that ends an inline document, which normalizing removes, as from a
-        // paragraph (#347), but which the writer writes where it is given one. A session's commit
-        // would remove it, so the document is built from the events of the parsed link and the
-        // soft break, as moving the link into the root and appending the break left it.
+        // A line ending that ends an inline document, built from the events of the parsed link
+        // and the text, as moving the link into the root and appending the text left it.
         let parsed = parse(source);
         let paragraph = parsed.root().first_child().unwrap();
         let link = paragraph.first_child().unwrap();
-        let document = built_inline(
-            &parsed,
-            link,
-            Some(EventKind::SoftBreak(Text::Literal("\n"))),
-        );
+        let document = built_inline(&parsed, link, Some(EventKind::Text(Text::Literal("\n"))));
         assert_eq!(read_back(&document, true), written);
         // Text that ends a paragraph in a line ending.
         let document = parse(source);
@@ -222,16 +210,15 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
 /// An inline document is written as a paragraph's content, and a paragraph ends in no hard break
 /// and holds no inline code without a value, which normalizing removes from an inline document as
 /// from a paragraph (#347), so the writer has no spelling for either in one it is given
-/// unnormalized: `a\` would read back as text, and so would the backticks of empty code. A soft
-/// break at either edge is written `&#xA;`, or a space when unwrapped, which reads back as text
-/// that holds it, and a hard break that starts it, which normalizing keeps, reads back as it is, as
-/// does one that a soft break follows, a second line ending, which no longer leaves the hard break
-/// at the end. The text before a soft break that ends it is written as it is before that break's
-/// line ending once read back: `-` before it was escaped as before a line ending written as it is,
-/// and a backslash before it, unwrapped, was not.
+/// unnormalized: `a\` would read back as text, and so would the backticks of empty code. A line
+/// ending in text at either edge is written `&#xA;`, unwrapped too, which keeps it, and a hard break
+/// that starts it, which normalizing keeps, reads back as it is, as does one that text of a line
+/// ending follows, a second line ending, which no longer leaves the hard break at the end. The
+/// text before a line ending that ends it is written as it is before that reference once read
+/// back: `-` before it was escaped as before a line ending written as it is, and a backslash
+/// before it, unwrapped, was not.
 #[test]
 fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
     let code = || EventKind::Code {
         value: Text::Literal(""),
         language: None,
@@ -263,54 +250,39 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
     };
-    for (kinds, written, unwrapped) in [
-        (vec![soft(), text("a")], "&#xA;a\n", "&#x20;a\n"),
-        (vec![text("a"), soft()], "a&#xA;\n", "a&#x20;\n"),
-        (vec![soft()], "&#xA;\n", "&#x20;\n"),
-        (vec![text("-"), soft()], "-&#xA;\n", "\\-&#x20;\n"),
-        (vec![text("1."), soft()], "1.&#xA;\n", "1\\.&#x20;\n"),
-        (vec![text("a "), soft()], "a &#xA;\n", "a &#x20;\n"),
-        (vec![text("\\"), soft()], "\\\\&#xA;\n", "\\\\&#x20;\n"),
-        (vec![EventKind::HardBreak, text("a")], "\\\na\n", "\\\na\n"),
-        // A soft break after the hard break is a second line ending, which ends the document.
+    for (kinds, written) in [
+        (vec![text("\n"), text("a")], "&#xA;a\n"),
+        (vec![text("a"), text("\n")], "a&#xA;\n"),
+        (vec![text("\n")], "&#xA;\n"),
+        (vec![text("-"), text("\n")], "-&#xA;\n"),
+        (vec![text("1."), text("\n")], "1.&#xA;\n"),
+        (vec![text("a "), text("\n")], "a &#xA;\n"),
+        (vec![text("\\"), text("\n")], "\\\\&#xA;\n"),
+        (vec![EventKind::HardBreak, text("a")], "\\\na\n"),
+        // A line ending after the hard break is a second line ending, which ends the document.
         (
-            vec![text("a"), EventKind::HardBreak, soft()],
+            vec![text("a"), EventKind::HardBreak, text("\n")],
             "a\\\n&#xA;\n",
-            "a\\\n&#x20;\n",
         ),
-        (
-            vec![text("a"), EventKind::HardBreak, text("b")],
-            "a\\\nb\n",
-            "a\\\nb\n",
-        ),
-        (vec![], "", ""),
+        (vec![text("a"), EventKind::HardBreak, text("b")], "a\\\nb\n"),
+        (vec![], ""),
     ] {
         let (document, _) = inline(kinds);
-        for (options, written) in [
-            (MarkdownOptions::default(), written),
-            (unwrap.clone(), unwrapped),
-        ] {
+        for options in [MarkdownOptions::default(), unwrap.clone()] {
             let output = to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(output, written);
             let read = normalized(&output);
-            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them, with
-            // a soft break at its edge as text that holds it.
-            let mut expected =
-                canonical_merging_soft_breaks(&if options.line_wrapping == LineWrapping::Unwrap {
-                    round_trip::unwrapped(&document)
-                } else {
-                    document.clone()
-                });
+            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them.
+            let mut expected = canonical(&if options.line_wrapping == LineWrapping::Unwrap {
+                round_trip::unwrapped(&document)
+            } else {
+                document.clone()
+            });
             if expected.len() > 2 {
                 expected.insert(1, "Paragraph".into());
                 expected.insert(expected.len() - 1, "End(Paragraph)".into());
             }
-            assert_eq!(
-                canonical_merging_soft_breaks(&read),
-                expected,
-                "{:?}",
-                output
-            );
+            assert_eq!(canonical(&read), expected, "{:?}", output);
             assert_eq!(to_markdown_with_options(&read, &options).unwrap(), output);
         }
     }
@@ -321,8 +293,7 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
 /// escaped as a paragraph's content and reads back on its own as that node in a paragraph:
 /// text `*a*` was written as it is, emphasis, and text `[b][c]` as `\[b][c]`, which writes
 /// `\[b]\[c]` once read back (#337). One node of each phrasing kind, normalized; a reference
-/// reads back as its node only with its definition, and a soft break, which no paragraph starts
-/// or ends with, as text that holds its line ending. A hard break, which no paragraph ends with,
+/// reads back as its node only with its definition. A hard break, which no paragraph ends with,
 /// has no spelling on its own, nor has inline code without a value (#347).
 #[test]
 fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
@@ -339,7 +310,6 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             EventKind::Html { block: false, .. } => "html",
             EventKind::FootnoteReference { .. } => "footnote",
             EventKind::HardBreak => "hard",
-            EventKind::SoftBreak(_) => "soft",
             _ => "",
         }
     }
@@ -359,7 +329,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         ("`c`\n", "code", "`c`"),
         ("[a]\n\n[a]: /u\n", "reference", "[a](/u)"),
         ("a[^1]\n\n[^1]: n\n", "footnote", "[^1]"),
-        ("a\nb\n", "soft", "&#xA;"),
+        ("a\nb\n", "text", "a\nb"),
     ];
     // Inline HTML that a line holds alone starts an HTML block, of kind 7 for a tag, so it has no
     // spelling written alone (#193).
@@ -379,19 +349,13 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         // The inline document that holds only the node, but for a reference, which needs its
         // definition, which the document would then not hold.
         if !matches!(kind, "reference" | "footnote") {
-            let inline = if kind == "soft" {
-                // Normalizing removes a soft break that ends an inline document (#347), so the
-                // commit would empty it: it is built from the events of the soft break.
-                built_inline(&document, node, None)
-            } else {
-                edit(document.clone(), |mut inline| {
-                    let root = inline.view().root().id();
-                    let id = find(&inline, |node| kind_of(node) == kind);
-                    inline.extract_children(root).unwrap();
-                    inline.attach(root, id, None).unwrap();
-                    commit_unchanged(inline)
-                })
-            };
+            let inline = edit(document.clone(), |mut inline| {
+                let root = inline.view().root().id();
+                let id = find(&inline, |node| kind_of(node) == kind);
+                inline.extract_children(root).unwrap();
+                inline.attach(root, id, None).unwrap();
+                commit_unchanged(inline)
+            });
             let written = to_markdown(&inline).unwrap();
             let written = if output.ends_with('\n') {
                 written.as_str()
@@ -400,8 +364,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             };
             assert_eq!(output, written, "{:?}", source);
         }
-        // A soft break is an edge of a paragraph (#347).
-        if matches!(kind, "footnote" | "soft") {
+        if kind == "footnote" {
             continue;
         }
         let read = normalized(&output);

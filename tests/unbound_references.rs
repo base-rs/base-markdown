@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Bracket shapes read as references whatever the definitions, under
 //! `ParseOptions::unbound_references`, which `Options::default` turns on
@@ -641,7 +641,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
     });
     assert!(unchanged_by_normalize(&document));
     for (line_wrapping, expected) in [
-        (LineWrapping::Preserve, "- \\[x]&#xA;b\n"),
+        (LineWrapping::Preserve, "- \\[x]\n  b\n"),
         (LineWrapping::Unwrap, "- \\[x] b\n"),
     ] {
         let markdown = MarkdownOptions {

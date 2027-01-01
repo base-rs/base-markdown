@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::stream::{EventKind, Tag};
@@ -40,8 +40,8 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a&#xA;<div>\n",
-        "should prevent html (text) from becoming html (flow) (1), as a line ending in text is a reference"
+        "a\n    <div>\n",
+        "should prevent html (text) from becoming html (flow) (1), indented on the line after a line ending in text"
     );
 
     assert_eq!(
@@ -78,7 +78,7 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a&#xD;&#xA;<div>\n",
+        "a&#xD;\n    <div>\n",
         "should prevent html (text) from becoming html (flow) (3)"
     );
 
@@ -116,8 +116,8 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a&#xA;<span>\n",
-        "should write the line ending before html (text) as a reference, as any in text"
+        "a\n<span>\n",
+        "should write the line ending before html (text) as it is, as any in text"
     );
 
     assert_eq!(
@@ -243,18 +243,15 @@ fn complete_tag_alone_on_a_paragraph_first_line_stays_inline() {
     };
     for (children, expected) in [
         (vec![html("<b>"), text("\nx")], "<b>&#xA;x\n"),
-        (vec![html("<b>"), text(" \nx")], "<b> &#xA;x\n"),
+        (vec![html("<b>"), text(" \nx")], "<b>&#x20;\nx\n"),
         (vec![html("</b>"), text("\nx")], "</b>&#xA;x\n"),
         (
             vec![html("<b a=\"1\">"), text("\nx")],
             "<b a=\"1\">&#xA;x\n",
         ),
         // Other text on its line, or text before it, keeps it inline.
-        (vec![html("<b>"), text("x\ny")], "<b>x&#xA;y\n"),
-        (
-            vec![text("a\n"), html("<b>"), text("\nx")],
-            "a&#xA;<b>&#xA;x\n",
-        ),
+        (vec![html("<b>"), text("x\ny")], "<b>x\ny\n"),
+        (vec![text("a\n"), html("<b>"), text("\nx")], "a\n<b>\nx\n"),
     ] {
         let markdown = to(&Node::Paragraph(Paragraph {
             children,
@@ -1189,11 +1186,10 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
 #[test]
 fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
-    // A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
-    // which puts the HTML after it on that line, where the indentation that keeps it from
-    // interrupting the paragraph would be text (#349). A soft break there is a line ending, after
-    // which the tag is alone on its line, so the paragraph has no spelling (#609), and the commit
-    // gives it a leading space (`FirstLineReadsAsBlock`).
+    // A line ending in text after a complete tag first on a paragraph's first line is written
+    // `&#xA;`, so the tag is not alone on its line, which puts the HTML after it on that line, where
+    // the indentation that keeps it from interrupting the paragraph would be text (#349). Written
+    // so, the paragraph needs no leading space (`FirstLineReadsAsBlock`).
     let html = |value: &'static str| EventKind::Html {
         value: Value::Literal(value),
         block: false,
@@ -1211,31 +1207,11 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
             editor.commit()
         })
     };
-    // With the soft break, the HTML after it is indented where it would interrupt the paragraph.
-    for (first, then, written, soft) in [
-        (
-            "</b>",
-            "<!-- c -->",
-            "</b>&#xA;<!-- c -->\n",
-            "&#x20;</b>\n    <!-- c -->\n",
-        ),
-        (
-            "<a href=\"x\">",
-            "<div>",
-            "<a href=\"x\">&#xA;<div>\n",
-            "&#x20;<a href=\"x\">\n    <div>\n",
-        ),
-        ("<b>", "<i>", "<b>&#xA;<i>\n", "&#x20;<b>\n<i>\n"),
+    for (first, then, written) in [
+        ("</b>", "<!-- c -->", "</b>&#xA;<!-- c -->\n"),
+        ("<a href=\"x\">", "<div>", "<a href=\"x\">&#xA;<div>\n"),
+        ("<b>", "<i>", "<b>&#xA;<i>\n"),
     ] {
-        let soft_break = paragraph([
-            html(first),
-            EventKind::SoftBreak(Value::Literal("\n")),
-            html(then),
-        ]);
-        assert_eq!(
-            support::round_trip::assert_repaired_and_written(soft_break),
-            soft
-        );
         let document = paragraph([
             html(first),
             EventKind::Text(Value::Literal("\n")),
@@ -1576,15 +1552,13 @@ fn html_after_an_empty_item_and_a_blank_line_is_planned_so() {
     }
 }
 
-/// A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
-/// after which a `www.` literal written bare would not start, as it starts only after whitespace
-/// or the start of a line, so a link there is written as a resource, which reads back as the same
-/// link (#531). Inserting a list between a definition and the paragraph whose `<a>` was its
-/// continuation line, and making the soft break after it text, gives one. A scheme or email
-/// literal is written bare only after a boundary, which `;` is not, so those are written as
-/// `<…>`, and parsed documents with a `www.` after such a tag keep reading back as they are. With the soft break, which is written
-/// as a line ending, the tag is alone on its line, so the paragraph has no spelling there (#609),
-/// and the commit gives it a leading space.
+/// A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`, so the
+/// tag is not alone on its line, after which a `www.` literal written bare would not start, as it
+/// starts only after whitespace or the start of a line, so a link there is written as a resource,
+/// which reads back as the same link (#531). Inserting a list between a definition and the
+/// paragraph whose `<a>` was its continuation line gives one. A scheme or email literal is written
+/// bare only after a boundary, which `;` is not, so those are written as `<…>`, and parsed
+/// documents with a `www.` after such a tag keep reading back as they are.
 #[test]
 fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
     use base_markdown::stream::{EventKind, Tag, Text};
@@ -1600,8 +1574,8 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
         ),
         ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;<x@y.z>\n"),
     ] {
-        // The list inserted, and the soft break made text where `text`.
-        let edited = |text: bool| {
+        // The list inserted.
+        let edited = || {
             let document =
                 Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
             document.edit(MarkdownOptions::default(), |mut editor| {
@@ -1640,35 +1614,11 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
                     .append_child(item_text, EventKind::Text(Text::Literal("i")))
                     .unwrap();
                 editor.attach(root, list, Some(paragraph)).unwrap();
-                if text {
-                    // The paragraph's soft break is the document's only one.
-                    let soft_break = editor
-                        .descendants(editor.root_id())
-                        .find(|&id| {
-                            matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_))
-                        })
-                        .unwrap();
-                    let line_ending = editor
-                        .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
-                        .unwrap();
-                    editor
-                        .attach(paragraph, line_ending, Some(soft_break))
-                        .unwrap();
-                    editor.detach(soft_break).unwrap();
-                }
                 // The commit normalizes the tree before it is written.
                 editor.commit()
             })
         };
-        // With the soft break, the commit gives the paragraph a leading space
-        // (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
-        assert!(
-            support::round_trip::assert_repaired_and_written(edited(false))
-                .starts_with("[b]: n\n\n- i\n\n&#x20;<a>\n"),
-            "{:?}",
-            source
-        );
-        let document = edited(true);
+        let document = edited();
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
             written,
@@ -1715,16 +1665,15 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
     }
 }
 
-/// A line ending in text is written `&#xA;` and a soft break as a line ending, so a tag before
-/// either reads back with what follows it as it was: before text the tag is not alone on its line,
-/// so a paragraph after a definition need not be the definition's continuation, and before a soft
-/// break it is, so the paragraph is, as it is parsed (#609). Inline HTML, a soft break and text
-/// read back as just that, not as HTML and text `\nx` (`support::fixture::canonical` tells soft
-/// breaks and text apart).
+/// A line ending in text right after a complete tag first in a paragraph is written `&#xA;`, so the
+/// tag is not alone on its line and reads back with what follows it as it was, whether the source
+/// wrote the line ending as a reference or as it is: a paragraph after a definition need not be
+/// the definition's continuation, so it is written after a blank line, and a heading is written
+/// ATX, as setext fits there only with a leading space (`FirstLineReadsAsBlock`).
 #[test]
 fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
     for (source, written) in [
-        ("[b]: n\n    <b>\n    x\n", "[b]: n\n    <b>\nx\n"),
+        ("[b]: n\n    <b>\n    x\n", "[b]: n\n\n<b>&#xA;x\n"),
         ("[b]: n\n    <b>&#xA;x\n", "[b]: n\n\n<b>&#xA;x\n"),
         ("[b]: n\n\n<b>&#xA;x\n", "[b]: n\n\n<b>&#xA;x\n"),
         ("# <b>&#xA;x\n", "# <b>&#xA;x\n"),
@@ -1746,9 +1695,8 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
             source
         );
     }
-    // An item that asks for a blank line has one after the definition, which shows its list loose,
-    // but where the tag is alone on the paragraph's first line, as before a soft break, which
-    // leaves the list to read back tight (#420, 3.1, rule 11).
+    // An item that asks for a blank line has one after the definition, which shows its list loose
+    // (#420, 3.1, rule 11), whichever way the source wrote the line ending after the tag.
     for (source, tight, written) in [
         (
             "- [x]: /u\n  <x>&#xA;b\n",
@@ -1757,8 +1705,8 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
         ),
         (
             "- [x]: /u\n  <x>\n  b\n",
-            true,
-            "- [x]: /u\n      <x>\n  b\n",
+            false,
+            "- [x]: /u\n\n  <x>&#xA;b\n",
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();

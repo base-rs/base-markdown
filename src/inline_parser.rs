@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Compact inline candidates, resolved in reusable storage for the active block.
 use crate::definitions::Definitions;
@@ -68,7 +68,9 @@ enum Kind {
     Footnote(usize),
     Html,
     AngleLink(bool),
-    SoftBreak,
+    // A soft line ending that the text around it does not continue, as one in a container
+    // paragraph, whose lines are not one source slice, or a CR or CRLF, which is stored as LF.
+    LineEnding,
     HardBreak,
     Task,
     Autolink(AutolinkPrefix),
@@ -890,8 +892,13 @@ impl InlineParser {
                                 self.append(spaces, at, Kind::HardBreak);
                             }
                         }
+                        // A soft line ending is a line ending in text: one LF of the source, outside
+                        // a container paragraph, is text, which the text around it continues where
+                        // it touches it, and any other is text of its own.
                         if !hard {
-                            self.append(start, at, Kind::SoftBreak);
+                            let text = !self.normalized && at == start + 1 && bytes[start] == b'\n';
+                            let kind = if text { Kind::Text } else { Kind::LineEnding };
+                            self.append(start, at, kind);
                         }
                         // Paragraph padding belongs to the line prefix, except inside
                         // raw spans and HTML, which scan their complete range at once.
@@ -1632,7 +1639,18 @@ impl InlineParser {
                 Kind::NumericEntity(character) => {
                     EventKind::Text(Text::from(String::from(character)))
                 }
-                Kind::SoftBreak => EventKind::SoftBreak(self.text(source, node.start..node.end)),
+                // In a container paragraph, the source's LF where the line ends with one, as the
+                // logical buffer maps it, and otherwise LF, as each line ending is stored.
+                Kind::LineEnding => EventKind::Text(if self.normalized {
+                    let mapped = self.mapped_source_range(node.start..node.end);
+                    if document.as_bytes()[mapped.start..mapped.end] == *b"\n" {
+                        Text::Source(mapped)
+                    } else {
+                        Text::Literal("\n")
+                    }
+                } else {
+                    Text::Literal("\n")
+                }),
                 Kind::HardBreak => EventKind::HardBreak,
                 Kind::Task => continue,
                 // An email's escapes and character references are decoded (#360).

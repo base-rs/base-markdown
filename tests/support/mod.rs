@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #![allow(dead_code)]
 
@@ -16,4 +16,6 @@ pub mod unsettled;
 
 // Each test file uses its own of these.
 #[allow(unused_imports)]
-pub use normalize::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
+pub use normalize::{
+    joined_by_normalize, normalized, unchanged_by_normalize, view_unchanged_by_normalize,
+};

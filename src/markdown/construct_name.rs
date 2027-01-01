@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Contexts consulted by escaping or nested-list marker selection.
 //!
@@ -77,15 +77,6 @@ pub enum ConstructName {
     ///       ^^^^
     /// ```
     ImageLabel,
-    /// A soft break, which is written as a line ending, where a line ending in text is written as
-    /// a character reference, so that each reads back as what it is (#609).
-    ///
-    /// ```markdown
-    /// > | a
-    ///      ^
-    /// > | b
-    /// ```
-    Break,
     /// Label (occurs in definitions, link reference, link).
     ///
     /// ```markdown

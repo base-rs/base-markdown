@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Declarative test inputs, converted to the public document AST before rendering.
 //! These types describe fixtures only; there is no parser or renderer implementation here.
@@ -791,12 +791,12 @@ pub fn parse_fixture(
 impl PartialEq<Node> for ParsedDocument {
     fn eq(&self, other: &Node) -> bool {
         let document = &self.0;
-        let semantics = canonical_merging_soft_breaks(document);
+        let semantics = canonical(document);
         let actual = fixture_canonical(document.root(), document.source(), semantics);
         // The fixture's tree as it builds it, not normalized, read through its session's view.
         let expected = other.edit(|fixture| {
             let view = fixture.view();
-            let events = canonical_with(view.source(), view.events().map(Result::unwrap), false);
+            let events = canonical_with(view.source(), view.events().map(Result::unwrap));
             fixture_canonical(view.root(), view.source(), events)
         });
         if actual != expected {
@@ -874,39 +874,19 @@ fn reference_signature(
     )
 }
 
-/// The tree of `document` as contract 3.3 compares it, with each soft break apart from the text
-/// around it, as the writer writes a soft break as a line ending and a line ending in text as
-/// `&#xA;`, so that each reads back as what it is (#609).
+/// The tree of `document` as contract 3.3 compares it, with adjacent text joined, as it reads
+/// back joined, line endings in it too.
 pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
-    canonical_with(
-        document.source(),
-        document.events().map(Result::unwrap),
-        true,
-    )
+    canonical_with(document.source(), document.events().map(Result::unwrap))
 }
 
 /// [`canonical`] of the tree of `view`'s root, as a session leaves it, from the view's events,
 /// which give it as a document's do.
 pub fn canonical_of_view<S: AsRef<str>>(view: base_markdown::View<'_, '_, S>) -> Vec<String> {
-    canonical_with(view.source(), view.events().map(Result::unwrap), true)
+    canonical_with(view.source(), view.events().map(Result::unwrap))
 }
 
-/// [`canonical`] with each soft break part of the text around it: for a tree that `Node`, which
-/// holds no soft break, builds, and for a soft break at the edge of an inline document, which reads
-/// back as text that holds it (3.3).
-pub fn canonical_merging_soft_breaks<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
-    canonical_with(
-        document.source(),
-        document.events().map(Result::unwrap),
-        false,
-    )
-}
-
-fn canonical_with<'a>(
-    source: &str,
-    events: impl Iterator<Item = Event<'a>>,
-    soft_breaks: bool,
-) -> Vec<String> {
+fn canonical_with<'a>(source: &str, events: impl Iterator<Item = Event<'a>>) -> Vec<String> {
     let mut output: Vec<String> = Vec::new();
     let text = |v: &EventText<'_>| v.resolve(source).unwrap().to_string();
     let mut pending = String::new();
@@ -919,26 +899,19 @@ fn canonical_with<'a>(
             last_code = None;
         }
         // A task's checkbox is followed by whitespace, which is its syntax, not text, or by a line
-        // ending that a soft break holds, which mdast does not keep.
+        // ending, which mdast does not keep.
         let task_paragraph = after_task == Some(true);
         match event.kind {
             EventKind::Separator { .. } => continue,
-            EventKind::SoftBreak(_) if task_paragraph => {
+            EventKind::Text(v) => {
                 after_task = None;
-                continue;
-            }
-            EventKind::SoftBreak(_) if soft_breaks => {
-                after_task = None;
-                if !pending.is_empty() {
-                    output.push(format!("text:{pending:?}"));
-                    pending.clear();
-                }
-                output.push("SoftBreak".into());
-                continue;
-            }
-            EventKind::Text(v) | EventKind::SoftBreak(v) => {
-                after_task = None;
-                pending.push_str(&text(&v));
+                let value = text(&v);
+                let value = if task_paragraph {
+                    value.strip_prefix('\n').unwrap_or(&value)
+                } else {
+                    &value
+                };
+                pending.push_str(value);
                 continue;
             }
             _ => {}

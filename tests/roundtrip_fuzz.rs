@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Round-trip fuzz harness for normalizing and serializing Markdown, with fixed seeds and a checked-in baseline.
 //!
@@ -156,16 +156,25 @@ fn text(value: String) -> Node {
     })
 }
 
-/// Phrasing of one to four nodes, where a text of a lone line ending stands for a soft break. `outside` lists the attention and links that enclose it, which are not nested in themselves. A hard break can be the last child, at the end of a block or of attention, where normalizing moves it out of attention and removes it at the end of a paragraph or heading. A table cell holds no break, so `outside` lists `break` there, and a lone line ending stays text.
+/// Phrasing of one to four nodes, among them texts of a lone line ending, so that whitespace text and breaks meet line endings as separate nodes. `outside` lists the attention and links that enclose it, which are not nested in themselves. A hard break can be the last child, at the end of a block or of attention, where normalizing moves it out of attention and removes it at the end of a paragraph or heading. A table cell holds no hard break, so `outside` lists `break` there.
 fn phrasing(random: &mut Random, depth: usize, outside: &[&str]) -> Vec<Node> {
     let mut children = Vec::new();
     for _ in 0..1 + random.below(4) {
         let mut choice = if depth > 1 {
-            ["text", "text", "text", "code", "break", "soft"][random.below(6)]
+            ["text", "text", "text", "code", "break", "line ending"][random.below(6)]
         } else {
             [
-                "text", "text", "text", "text", "delete", "emphasis", "strong", "code", "break",
-                "link", "soft",
+                "text",
+                "text",
+                "text",
+                "text",
+                "delete",
+                "emphasis",
+                "strong",
+                "code",
+                "break",
+                "link",
+                "line ending",
             ][random.below(11)]
         };
         if outside.contains(&choice) {
@@ -193,8 +202,7 @@ fn phrasing(random: &mut Random, depth: usize, outside: &[&str]) -> Vec<Node> {
                 position: None,
             }),
             "break" => Node::Break(Break { position: None }),
-            // The fixture has no soft break, so a text of a lone line ending stands for one.
-            "soft" => text("\n".into()),
+            "line ending" => text("\n".into()),
             _ => Node::Link(Link {
                 children: phrasing(random, depth + 1, &inside),
                 position: None,
@@ -206,39 +214,9 @@ fn phrasing(random: &mut Random, depth: usize, outside: &[&str]) -> Vec<Node> {
     children
 }
 
-/// The session's document with each text of a lone line ending outside a table cell, which holds no break, replaced by a soft break, which the fixture cannot build, so that whitespace text and breaks meet soft breaks as separate nodes.
-fn soft_breaks(document: &mut Editor<'_>) {
-    let view = document.view();
-    let mut pending = vec![view.root()];
-    let mut soft = Vec::new();
-    while let Some(node) = pending.pop() {
-        let kind = node.kind();
-        if let EventKind::Text(value) = kind {
-            if value.resolve(view.source()).unwrap() == "\n" {
-                soft.push((node.parent().unwrap().id(), node.id()));
-            }
-        }
-        if !matches!(kind, EventKind::Start(Tag::TableCell)) {
-            pending.extend(node.children());
-        }
-    }
-    // A text cannot become a soft break in place, so a soft break takes its place.
-    for (parent, id) in soft {
-        let soft = document
-            .append_child(parent, EventKind::SoftBreak(EventText::Literal("\n")))
-            .unwrap();
-        document.attach(parent, soft, Some(id)).unwrap();
-        document.detach(id).unwrap();
-    }
-}
-
-/// A session over the tree that `node` builds, with its soft breaks (`soft_breaks`), unnormalized,
-/// given to `session`.
+/// A session over the tree that `node` builds, unnormalized, given to `session`.
 fn tree_session<R>(node: &Node, session: impl for<'id> FnOnce(Editor<'id>) -> R) -> R {
-    node.edit(|mut document| {
-        soft_breaks(&mut document);
-        session(document)
-    })
+    node.edit(session)
 }
 
 /// A paragraph, heading or one-cell table of random phrasing.
@@ -927,7 +905,7 @@ fn html_edit_once<S: AsRef<str>>(
             checked: Some(true),
             spread: false,
         }),
-        EventKind::SoftBreak(EventText::Literal("\n")),
+        EventKind::Text(EventText::Literal("\n")),
         EventKind::HardBreak,
     ];
     let kind = kinds[random.below(kinds.len())].clone();

@@ -1,9 +1,9 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Attention on a range of the visible text of a block (`design/semantic-api.md`), planned on a
 //! copy of the block, which the block takes only once the copy has a spelling.
-use super::{is_task_paragraph, push_node, split_text, text, unicode_whitespace, Document, Node};
+use super::{push_node, split_text, text, unicode_whitespace, Document, Node};
 use super::{NodeIndex, Trailing};
 use crate::bindings::{Context, Lookup, Scratch};
 use crate::markdown::Options as MarkdownOptions;
@@ -16,10 +16,9 @@ use core::ops::Range;
 // What a stretch of a block's visible text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
-    // Text, which an end may split.
+    // Text, which an end may split. Its whitespace, a line ending too, attention leaves out at
+    // either edge.
     Text,
-    // A soft break, which attention leaves out at either edge, as it does whitespace.
-    SoftBreak,
     // A hard break, which attention leaves out at its end, and keeps at its start.
     HardBreak,
     // A leaf with no end inside it: inline code, with or without a language, inline HTML, a
@@ -212,7 +211,6 @@ impl<S: AsRef<str>> Document<S> {
                         characters(text(value, source)),
                     );
                 }
-                EventKind::SoftBreak(_) => unit(&mut map, &mut position, Piece::SoftBreak, 1),
                 EventKind::HardBreak => unit(&mut map, &mut position, Piece::HardBreak, 1),
                 EventKind::Code { value, language } => {
                     let piece = Piece::Atom {
@@ -619,14 +617,7 @@ impl<S: AsRef<str>> Document<S> {
         // Merge, as normalizing does, which keeps the `previous` links that it is given.
         self.relink_subtree(copy);
         self.remove_subtree(copy, &mut Vec::new(), None, None);
-        let task = is_task_paragraph(self.nodes.view(), block).then_some(copy);
-        self.normalize_subtree(
-            copy,
-            task,
-            Some(lookup.clone()),
-            &mut Trailing::default(),
-            false,
-        );
+        self.normalize_subtree(copy, Some(lookup.clone()), &mut Trailing::default(), false);
         // A shortcut that nothing binds, which merging has put directly before a link or footnote
         // call, or a shortcut or collapsed reference directly after a call, reads back as text,
         // so it becomes text, as normalizing makes it.
@@ -636,13 +627,7 @@ impl<S: AsRef<str>> Document<S> {
             .filter(|&id| super::text_reference(&self.nodes[id.index()].kind))
             .collect();
         if self.unbind_shortcuts(copy, &shortcuts, Some(lookup.clone())) {
-            self.normalize_subtree(
-                copy,
-                task,
-                Some(lookup.clone()),
-                &mut Trailing::default(),
-                false,
-            );
+            self.normalize_subtree(copy, Some(lookup.clone()), &mut Trailing::default(), false);
         }
         // Give the block the copy's children, keeping the old ones linked as they were, and
         // check that it has a spelling in its place, as its container writes it.
@@ -662,7 +647,6 @@ impl<S: AsRef<str>> Document<S> {
             self.relink_subtree(settled);
             self.commit_walks(
                 settled,
-                task.map(|_| settled),
                 Some(lookup.clone()),
                 &mut super::Scratch::default(),
             );
@@ -874,7 +858,7 @@ impl<S: AsRef<str>> Document<S> {
                         held.push((from + offset, solid, solid));
                     }
                 }
-                Piece::SoftBreak | Piece::Syntax | Piece::Label => {}
+                Piece::Syntax | Piece::Label => {}
                 // The reference holds attention whole, so its brackets are held as its text is.
                 Piece::Bracket => held.extend((from..to).map(|at| (at, true, true))),
                 Piece::HardBreak => held.push((from, true, false)),

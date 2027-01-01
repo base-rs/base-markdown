@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::markdown::{IndentOptions, Options};
@@ -634,7 +634,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
             "{source:?}"
         );
     }
-    // A task paragraph that starts with a soft break is written after the marker as it is, but on
+    // A task paragraph that starts with a line ending is written after the marker as it is, but on
     // its own its line ending starts it, before inline HTML that would otherwise start a line
     // indented four spaces, as indented code.
     let document = Document::parse("- [ ] t\n", &parse).unwrap();
@@ -642,7 +642,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
         let id = first_paragraph(&editor).id();
         editor.extract_children(id).unwrap();
         editor
-            .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
+            .append_child(id, EventKind::Text(Value::Literal("\n")))
             .unwrap();
         editor
             .append_child(
@@ -653,7 +653,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
                 },
             )
             .unwrap();
-        // Normalizing keeps the soft break that starts the paragraph, after the checkbox, so the
+        // Normalizing keeps the line ending that starts the paragraph, after the checkbox, so the
         // writer and the renderer meet it in the committed document.
         support::session::commit_unchanged(editor)
     });
@@ -892,7 +892,7 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
         ("/u", "\"x\"", "- [c]: /u\n  \\\"x\"\n- q\n"),
         ("/u", "'x'", "- [c]: /u\n  \\'x'\n- q\n"),
         ("/u", "(x)", "- [c]: /u\n  \\(x)\n- q\n"),
-        ("/u", "\"x\ny\"", "- [c]: /u\n  \\\"x&#xA;y\"\n- q\n"),
+        ("/u", "\"x\ny\"", "- [c]: /u\n  \\\"x\n  y\"\n- q\n"),
         ("", "\"x\"", "- [c]: <>\n  \\\"x\"\n- q\n"),
         ("/u", "\"x\" y", "- [c]: /u\n  \"x\" y\n- q\n"),
     ] {
@@ -909,7 +909,7 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
         Before::Definition("/u"),
         add_block(Tag::Heading(1), "\"x\ny\""),
         &Options::default(),
-        "- [c]: /u\n  # \"x&#xA;y\"\n- q\n",
+        "- [c]: /u\n  \\\"x\n  y\"\n  ==\n- q\n",
     );
 }
 
@@ -1271,7 +1271,8 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
             );
         }
     }
-    // Unwrapped, `&#xA;` is a space, which is content after the checkbox, so the task stays.
+    // Unwrapped, `&#xA;`, at the edge of the paragraph, is kept, which is content after the
+    // checkbox, so the task stays.
     let document =
         support::normalized(Document::parse("- [ ] &#xA;\n", &ParseOptions::gfm()).unwrap());
     let unwrap = Options {
@@ -1280,18 +1281,18 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
     };
     assert_eq!(
         support::fixture::to_markdown_with_options(&document, &unwrap).unwrap(),
-        "- [ ] &#x20;\n"
+        "- [ ] &#xA;\n"
     );
-    // Built, a task paragraph of whitespace keeps its checkbox, and one of breaks alone loses it,
-    // and either is written.
+    // Built, a task paragraph of whitespace, a line ending too, keeps its checkbox, and one of a
+    // hard break alone loses it, and either is written.
     let space = || EventKind::Text(EventText::Value(" ".to_owned().into()));
-    let soft_break = || EventKind::SoftBreak(EventText::Literal("\n"));
+    let line_ending = || EventKind::Text(EventText::Literal("\n"));
     for children in [
         vec![space()],
         vec![EventKind::Text(EventText::Value("\t".to_owned().into()))],
-        vec![soft_break()],
+        vec![line_ending()],
         vec![EventKind::HardBreak],
-        vec![soft_break(), space()],
+        vec![line_ending(), space()],
         vec![EventKind::HardBreak, space()],
     ] {
         let document = Document::parse("- [ ] a\n", &ParseOptions::gfm()).unwrap();

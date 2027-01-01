@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_html.rs` that write a tree that is not normalized (`super`).
 
@@ -22,11 +22,7 @@ use support::session::Read;
 fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
     for (source, tight, written) in [
         ("- [x]: /u\n  <x>\n", true, "- [x]: /u\n      <x>\n"),
-        (
-            "- [x]: /u\n  <x>\n  b\n",
-            true,
-            "- [x]: /u\n      <x>\n  b\n",
-        ),
+        ("- [x]: /u\n  <x>\n  b\n", true, "- [x]: /u\n  <x>&#xA;b\n"),
         ("1. [x]: /u\n   <x>\n", true, "1. [x]: /u\n       <x>\n"),
         ("- <pre>\n- a\n", true, "- <pre>\n- a\n"),
         ("- [x]: /u\n  x\n", true, "- [x]: /u\n  x\n"),

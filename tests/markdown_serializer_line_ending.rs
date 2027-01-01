@@ -1,11 +1,12 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
-//! Line endings in text, which a raw line ending would make a soft break, so they are written as
-//! character references (#609), and soft breaks that a raw line ending would change: a second one
-//! in a row, which is a blank line, one before the end of a block, and one in a table cell. A CR is
-//! written as a reference too, as output line endings would turn it into LF. Parsed values store LF
-//! for every source line ending, so a CR in a value comes from a character reference.
+//! Line endings in text, which are written as they are, but as character references where a raw
+//! line ending would change what reads back: a second one in a row, which is a blank line, one
+//! right after a hard break, which writes its own, one at either edge of a block, and one in a
+//! table cell or an ATX heading, which are one line. A CR is written as a reference too, as output
+//! line endings would turn it into LF. Parsed values store LF for every source line ending, so a CR
+//! in a value comes from a character reference.
 
 #[path = "helpers/markdown_serializer_line_ending.rs"]
 mod helpers;
@@ -77,19 +78,19 @@ fn assert_tree(node: Node, expected: &str) {
 fn issue_repros_round_trip() {
     for (source, expected) in [
         // #112.
-        ("a&#xA;&#xA;b", "a&#xA;&#xA;b\n"),
-        ("a &#xA;&#xA; b", "a &#xA;&#xA; b\n"),
-        ("x ~~a &#xA;&#xA; b~~", "x ~~a &#xA;&#xA; b~~\n"),
-        // Normalizing moves the whitespace out of the strikethrough, and the serializer encodes it
-        // at the end of the paragraph.
+        ("a&#xA;&#xA;b", "a\n&#xA;b\n"),
+        ("a &#xA;&#xA; b", "a&#x20;\n&#xA; b\n"),
+        ("x ~~a &#xA;&#xA; b~~", "x ~~a&#x20;\n&#xA; b~~\n"),
+        // Normalizing moves the whitespace out of the strikethrough, and the serializer writes the
+        // space next to its closing run as it is, before a line ending written as a reference.
         (
             "x ~~a ~~&#xA;&#xA;~~&#x20;&#xA;~~",
-            "x ~~a~~ &#xA;&#xA;&#x20;&#xA;\n",
+            "x ~~a~~ &#xA;\n&#x20;&#xA;\n",
         ),
         ("a&#xA;", "a&#xA;\n"),
         ("&#xA;a", "&#xA;a\n"),
         ("*a*&#xA;", "*a*&#xA;\n"),
-        // An ATX heading holds a line ending in text, written as a reference (#609).
+        // A line ending at the end of a heading is written as a reference, and the heading ATX.
         ("# a&#xA;", "# a&#xA;\n"),
         ("- [ ] a&#xA;", "- [ ] a&#xA;\n"),
         // #116.
@@ -102,23 +103,20 @@ fn issue_repros_round_trip() {
 }
 
 #[test]
-fn line_endings_in_text_are_references() {
+fn line_endings_in_text_in_a_row_alternate_with_references() {
     for (source, expected) in [
-        ("a&#xA;&#xA;&#xA;b", "a&#xA;&#xA;&#xA;b\n"),
-        ("a&#xA;&#xA;&#xA;&#xA;b", "a&#xA;&#xA;&#xA;&#xA;b\n"),
-        (
-            "a&#xA;&#xA;&#xA;&#xA;&#xA;b",
-            "a&#xA;&#xA;&#xA;&#xA;&#xA;b\n",
-        ),
-        ("a&#xA;&#xA;", "a&#xA;&#xA;\n"),
-        ("a&#xA;&#xA;&#xA;", "a&#xA;&#xA;&#xA;\n"),
-        // Soft breaks around them are written as line endings.
+        ("a&#xA;&#xA;&#xA;b", "a\n&#xA;\nb\n"),
+        ("a&#xA;&#xA;&#xA;&#xA;b", "a\n&#xA;\n&#xA;b\n"),
+        ("a&#xA;&#xA;&#xA;&#xA;&#xA;b", "a\n&#xA;\n&#xA;\nb\n"),
+        ("a&#xA;&#xA;", "a\n&#xA;\n"),
+        ("a&#xA;&#xA;&#xA;", "a\n&#xA;&#xA;\n"),
+        // Raw line endings in the source are text too, which reads back the same.
         ("a\n&#xA;\nb", "a\n&#xA;\nb\n"),
-        ("a&#xA;\nb", "a&#xA;\nb\n"),
+        ("a&#xA;\nb", "a\n&#xA;b\n"),
         ("a\n&#xA;b", "a\n&#xA;b\n"),
         // A backslash before an encoded line ending is escaped once.
         ("a\\\\&#xA;", "a\\\\&#xA;\n"),
-        ("a\\\\&#xA;&#xA;b", "a\\\\&#xA;&#xA;b\n"),
+        ("a\\\\&#xA;&#xA;b", "a\\\\\n&#xA;b\n"),
     ] {
         assert_source(source, expected);
     }
@@ -131,25 +129,25 @@ fn line_endings_in_containers_and_phrasing() {
         ("p\n\n&#xA;a", "p\n\n&#xA;a\n"),
         ("- &#xA;a", "- &#xA;a\n"),
         ("> &#xA;a", "> &#xA;a\n"),
-        // A setext heading whose line endings are in text is written ATX.
-        ("a&#xA;&#xA;b\n===", "# a&#xA;&#xA;b\n"),
+        // A setext heading with a line ending inside it stays setext, and one with a line ending
+        // only at its end is written ATX.
+        ("a&#xA;&#xA;b\n===", "a\n&#xA;b\n======\n"),
         ("a&#xA;\n===", "# a&#xA;\n"),
         // In containers.
-        ("- a&#xA;&#xA;b", "- a&#xA;&#xA;b\n"),
-        ("1. a&#xA;&#xA;&#xA;b", "1. a&#xA;&#xA;&#xA;b\n"),
-        ("> a&#xA;&#xA;b", "> a&#xA;&#xA;b\n"),
-        ("> - a&#xA;&#xA;b", "> - a&#xA;&#xA;b\n"),
-        ("- [ ] a&#xA;&#xA;", "- [ ] a&#xA;&#xA;\n"),
+        ("- a&#xA;&#xA;b", "- a\n  &#xA;b\n"),
+        ("1. a&#xA;&#xA;&#xA;b", "1. a\n   &#xA;\n   b\n"),
+        ("> a&#xA;&#xA;b", "> a\n> &#xA;b\n"),
+        ("> - a&#xA;&#xA;b", "> - a\n>   &#xA;b\n"),
+        ("- [ ] a&#xA;&#xA;", "- [ ] a\n  &#xA;\n"),
         // Links, image text and attention in the middle of a paragraph.
-        ("x [a&#xA;&#xA;b](u) y", "x [a&#xA;&#xA;b](u) y\n"),
-        // In image text a line ending written as it is would read back as a soft break, which the
-        // alternative text renders otherwise (#483).
-        ("x ![a&#xA;&#xA;b](u) y", "x ![a&#xA;&#xA;b](u) y\n"),
-        ("x *a&#xA;&#xA;b* y", "x *a&#xA;&#xA;b* y\n"),
-        ("x **a&#xA;&#xA;b** y", "x **a&#xA;&#xA;b** y\n"),
+        ("x [a&#xA;&#xA;b](u) y", "x [a\n&#xA;b](u) y\n"),
+        // In image text too, where the alternative text renders each as a space (#483).
+        ("x ![a&#xA;&#xA;b](u) y", "x ![a\n&#xA;b](u) y\n"),
+        ("x *a&#xA;&#xA;b* y", "x *a\n&#xA;b* y\n"),
+        ("x **a&#xA;&#xA;b** y", "x **a\n&#xA;b** y\n"),
         ("x *a\\\n&#xA;b*", "x *a\\\n&#xA;b*\n"),
         ("*a*\\\n&#xA;b", "*a*\\\n&#xA;b\n"),
-        ("a\\\n&#xA;&#xA;b", "a\\\n&#xA;&#xA;b\n"),
+        ("a\\\n&#xA;&#xA;b", "a\\\n&#xA;\nb\n"),
         // Table cells.
         (
             "| a | b&#xA;&#xA; |\n| - | - |",
@@ -169,19 +167,19 @@ fn line_endings_in_containers_and_phrasing() {
 fn carriage_returns_are_encoded() {
     // Output line endings are LF, so a CR in text is written as a reference, as its LF is.
     for (source, expected) in [
-        ("a&#xD;&#xA;&#xD;&#xA;b", "a&#xD;&#xA;&#xD;&#xA;b\n"),
-        ("a&#xD;&#xA;b", "a&#xD;&#xA;b\n"),
-        ("a&#xA;&#xD;&#xA;b", "a&#xA;&#xD;&#xA;b\n"),
+        ("a&#xD;&#xA;&#xD;&#xA;b", "a&#xD;\n&#xD;\nb\n"),
+        ("a&#xD;&#xA;b", "a&#xD;\nb\n"),
+        ("a&#xA;&#xD;&#xA;b", "a\n&#xD;\nb\n"),
         ("a&#xD;&#xD;b", "a&#xD;&#xD;b\n"),
-        ("a&#xA;&#xD;b", "a&#xA;&#xD;b\n"),
-        ("a&#xD;&#xA;&#xA;b", "a&#xD;&#xA;&#xA;b\n"),
+        ("a&#xA;&#xD;b", "a\n&#xD;b\n"),
+        ("a&#xD;&#xA;&#xA;b", "a&#xD;\n&#xA;b\n"),
         ("a&#xD;", "a&#xD;\n"),
         ("a&#xD;&#xA;", "a&#xD;&#xA;\n"),
         ("&#xD;a&#xD;", "&#xD;a&#xD;\n"),
         ("a\\\n&#xD;b", "a\\\n&#xD;b\n"),
-        ("a\\\n&#xD;&#xA;b", "a\\\n&#xD;&#xA;b\n"),
+        ("a\\\n&#xD;&#xA;b", "a\\\n&#xD;\nb\n"),
         ("| a&#xD;&#xA;b |\n| - |", "| a&#xD;&#xA;b |\n| --- |\n"),
-        ("- a&#xD;&#xA;&#xD;&#xA;b", "- a&#xD;&#xA;&#xD;&#xA;b\n"),
+        ("- a&#xD;&#xA;&#xD;&#xA;b", "- a&#xD;\n  &#xD;\n  b\n"),
     ] {
         assert_source(source, expected);
     }
@@ -189,20 +187,18 @@ fn carriage_returns_are_encoded() {
 
 #[test]
 fn constructed_trees_round_trip() {
-    // The hard break writes its own line ending, and text a reference.
+    // The hard break writes its own line ending, so a line ending in text after it is written
+    // `&#xA;`, as two would make a blank line.
     assert_tree(
         paragraph(vec![text("a"), hard_break(), text("\nb")]),
         "a\\\n&#xA;b\n",
     );
     assert_tree(
         paragraph(vec![text("a"), hard_break(), text("\r\nb")]),
-        "a\\\n&#xD;&#xA;b\n",
+        "a\\\n&#xD;\nb\n",
     );
-    assert_tree(paragraph(vec![text("a\n\nb")]), "a&#xA;&#xA;b\n");
-    assert_tree(
-        paragraph(vec![text("a\r\n\r\nb")]),
-        "a&#xD;&#xA;&#xD;&#xA;b\n",
-    );
+    assert_tree(paragraph(vec![text("a\n\nb")]), "a\n&#xA;b\n");
+    assert_tree(paragraph(vec![text("a\r\n\r\nb")]), "a&#xD;\n&#xD;\nb\n");
     assert_tree(
         Node::Root(Root {
             children: vec![table(vec![vec!["a\nb", "c"], vec!["d", "e\r\nf"]])],
@@ -214,10 +210,9 @@ fn constructed_trees_round_trip() {
 
 #[test]
 fn line_starts_after_an_escaped_line_start_are_escaped() {
-    // A soft break is written as a line ending, and still starts a line after a marker that is
+    // A line ending in text is written as it is, and still starts a line after a marker that is
     // escaped before it, so the marker after it is judged and escaped too, as it is in a title,
-    // whose line endings are written as they are (#348). A line ending in text is written `&#xA;`,
-    // after which no line starts (#609).
+    // whose line endings are written as they are (#348).
     for (source, expected) in [
         // A list that would interrupt the paragraph.
         ("\\-\n\\- a", "\\-\n\\- a\n"),
@@ -238,9 +233,9 @@ fn line_starts_after_an_escaped_line_start_are_escaped() {
             "[d]: /d \"a\n\\-\n\\- a\"\n\n[d]\n",
         ),
         // Text.
-        ("-&#xA;- a", "-&#xA;- a\n"),
-        ("1.&#xA;1. a", "1.&#xA;1. a\n"),
-        ("-&#xA;---", "-&#xA;---\n"),
+        ("-&#xA;- a", "\\-\n\\- a\n"),
+        ("1.&#xA;1. a", "1\\.\n1\\. a\n"),
+        ("-&#xA;---", "\\-\n\\---\n"),
     ] {
         assert_source(source, expected);
     }
@@ -251,7 +246,6 @@ fn line_starts_after_an_escaped_line_start_are_escaped() {
 fn values<'a>(kind: &'a EventKind<'a>) -> Vec<&'a Value<'a>> {
     match kind {
         EventKind::Text(value)
-        | EventKind::SoftBreak(value)
         | EventKind::Html { value, .. }
         | EventKind::FootnoteReference {
             identifier: value, ..
@@ -384,7 +378,7 @@ fn carriage_return_references_round_trip_in_text_and_titles() {
     ] {
         assert_source(source, expected);
     }
-    // Unwrapping soft breaks keeps a CR, which is not a line ending in a value.
+    // Unwrapping line endings keeps a CR, which is not a line ending in a value.
     assert_eq!(
         base_markdown::normalize_markdown("a&#xD;\r\nb").unwrap(),
         "a&#xD; b\n"
@@ -424,6 +418,36 @@ fn encoding_line_endings_is_linear() {
             let document = support::normalized(Document::parse(build(count), &options).unwrap());
             timed(|| {
                 to_markdown(&document).unwrap();
+            })
+        });
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn placing_line_endings_beside_whitespace_at_the_edges_of_attention_is_linear() {
+    let options = ParseOptions::gfm();
+    type Build = fn(usize) -> String;
+    // In a tree as parsed, each line ending of a run is text of its own, and which of them are written as they are depends on whether spaces or tabs at the edges of attention are beside the run, which is learned once for each of the siblings (`State::line_before_line`). Two spaces at the end cannot be written, so that tree is refused, after the same walks.
+    let cases: [(&str, Build); 4] = [
+        ("before a space that ends attention", |count| {
+            format!("*a{}\n&#x20;*\n", "&#xA;".repeat(count))
+        }),
+        ("after a space that starts attention", |count| {
+            format!("*&#x20;\n{}a*\n", "&#xA;".repeat(count))
+        }),
+        ("between spaces at both edges", |count| {
+            format!("*&#x20;\n{}\n&#x20;*\n", "&#xA;".repeat(count))
+        }),
+        ("before many spaces that end attention", |count| {
+            format!("*a{}\n{}*\n", "&#xA;".repeat(count), "&#x20;".repeat(count))
+        }),
+    ];
+    for (label, build) in cases {
+        assert_linear(label, 1 << 9, |count| {
+            let document = Document::parse(build(count), &options).unwrap();
+            timed(|| {
+                let _ = to_markdown(&document);
             })
         });
     }
@@ -515,19 +539,20 @@ fn html_line_endings_are_line_feeds_whichever_the_source_used() {
 }
 
 #[test]
-fn encodes_a_line_ending_in_text_after_a_soft_break_that_starts_a_task_paragraph() {
+fn encodes_a_line_ending_in_text_after_one_that_starts_a_task_paragraph() {
     use base_markdown::{Document, MarkdownOptions, ParseOptions};
     use support::round_trip::{round_trip, Outcome};
-    // A soft break first in a task item's paragraph ends the line that holds the checkbox, which
-    // is not blank, so a line ending in text after it would make a blank line (#369). It is written
-    // as a reference, as any is, after which no line starts (#609).
+    // A line ending in text first in a task item's paragraph is written as it is, and ends the line
+    // that holds the checkbox, which is not blank, so a second one right after it would make a
+    // blank line (#369). It is written as a reference, as any second one is, after which no line
+    // starts.
     for (source, written) in [
         ("- [ ]\n&#xA;> a\n", "- [ ]\n  &#xA;> a\n"),
         ("- [ ]\n&#xA;a\n", "- [ ]\n  &#xA;a\n"),
         ("- [x]\n&#10;- b\n", "- [x]\n  &#xA;- b\n"),
         (
             "> 1. [ ]\n>    &#xA;&#xA;a\n",
-            "> 1. [ ]\n>    &#xA;&#xA;a\n",
+            "> 1. [ ]\n>    &#xA;\n>    a\n",
         ),
         // A line that is not the checkbox's is judged as any other.
         ("- [ ]\n  1\\. a\n", "- [ ]\n  1\\. a\n"),

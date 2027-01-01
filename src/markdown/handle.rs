@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Markdown construct formatting adapted from `mdast-util-to-markdown`.
 use super::{
@@ -9,7 +9,6 @@ use super::{
     state::{flow_children, Info, Position, State},
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
-        format_heading_as_setext::format_heading_as_setext,
         format_link_as_auto_link::{boundary, written_link, WrittenLink},
         scan::longest_run,
     },
@@ -223,8 +222,16 @@ impl State<'_> {
         rank: u8,
     ) -> Result<(), Message> {
         let start = self.output.len();
-        if !core::mem::take(&mut self.atx_heading) && format_heading_as_setext(document, node, self)
-        {
+        use super::util::format_heading_as_setext::{format_heading_as_setext, Setext};
+        // A heading that its container judged ATX is judged again only under unwrapping, where
+        // its reference may have no spelling there ([`Setext::Label`]).
+        let atx = core::mem::take(&mut self.atx_heading);
+        let form = if atx && self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap {
+            Setext::No
+        } else {
+            format_heading_as_setext(document, node, self)
+        };
+        if !atx && self.setext_as(document, node, form) {
             self.enter(ConstructName::Phrasing);
             self.container_phrasing(document, node, &Info::new("\n", "\n"))?;
             self.exit();
@@ -243,6 +250,12 @@ impl State<'_> {
                 size,
             ));
             return Ok(());
+        }
+        // Where setext would make a tight list loose, a reference whose label keeps a line ending
+        // at an edge has no spelling, as an ATX heading cannot hold that line ending, and
+        // `&#xA;` would spell another label, as under `LineWrapping::Preserve` (contract 3.3).
+        if let Setext::Label(reference) = form {
+            self.no_spelling_of(reference);
         }
         self.enter(ConstructName::HeadingAtx);
         self.enter(ConstructName::Phrasing);
@@ -320,13 +333,10 @@ impl State<'_> {
         self.output.extend(core::iter::repeat_n('`', size));
     }
 
-    pub(super) fn text(&mut self, content: &str, info: &Info) -> Result<(), Message> {
-        let value = match self.options.line_wrapping {
-            crate::markdown::LineWrapping::Preserve => Cow::Borrowed(content),
-            crate::markdown::LineWrapping::Unwrap => unwrap_soft_line_breaks(content),
-        };
+    /// Write text of `value`, as `State::text_value` gives it.
+    pub(super) fn text(&mut self, value: &str, info: &Info) -> Result<(), Message> {
         // One call writes all of the text, as `write_safe` sets `defer_literals` for it alone.
-        self.write_safe(&value, info, None);
+        self.write_safe(value, info, None);
         Ok(())
     }
 
@@ -396,8 +406,8 @@ impl State<'_> {
         Ok(())
     }
 
-    /// Write reference link or image `node` of `kind` and `label`, which a definition binds where
-    /// `bound` is set, or return `false`, having written nothing, where it is to be written as a
+    /// Write reference link or image `node` of `kind` and `label`, which reads back as a
+    /// reference where `bound` is set and which a definition binds where `defined` is, or return `false`, having written nothing, where it is to be written as a
     /// resource.
     ///
     /// A shortcut or collapsed reference reads back bound by its text as written, normalized as
@@ -410,9 +420,10 @@ impl State<'_> {
     /// and case; then the label where it leaves a code span, autolink or HTML open, which
     /// the rest of the block is written to keep open (`OpenLabel`); and last the writer's own
     /// spelling with its breaks written as two spaces (`spaced_breaks`). So the label is kept as
-    /// authored where it can be. Where none is, as for a reference whose text an edit changed,
-    /// the text has no such spelling, and a bound reference is unwritable; it is written as a
-    /// full reference, which an unbound one reads back as the text of anyway.
+    /// authored where it can be. Under `LineWrapping::Unwrap`, one that no definition binds and
+    /// that none is under unwrapping is written as without it, where that has one. Where none is,
+    /// as for a reference whose text an edit changed, the text has no such spelling, and a bound
+    /// reference is unwritable; it is written as a full reference.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn reference<S: AsRef<str>>(
         &mut self,
@@ -422,7 +433,7 @@ impl State<'_> {
         label: &str,
         image: bool,
         after: &str,
-        bound: bool,
+        (bound, defined): (bool, bool),
     ) -> Result<bool, Message> {
         let start = self.output.len();
         let after_footnote = !image && self.label_end == Some((start, true));
@@ -456,7 +467,8 @@ impl State<'_> {
                 spelling = Some(None);
             } else {
                 let same = binds && same_label(own, written);
-                let unwrap = self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap;
+                let unwrap = (self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap)
+                    .then(|| [false, true].map(|last| self.unwrapped_edge(document, node, last)));
                 spelling = match self.label_spelling(
                     document,
                     node,
@@ -472,6 +484,25 @@ impl State<'_> {
                 if spelling.is_none() {
                     spelling = self
                         .spaced_breaks(document, node, (text.clone(), reference_start, label), cell)
+                        .map(Some);
+                }
+                // One that no definition binds, whose text unwrapping leaves no spelling of its
+                // label, though the label spells its text as it is, as where it holds `&#xA;`, or
+                // where a line ending that unwrapping keeps at an edge of the block would start a
+                // block, is written as without `LineWrapping::Unwrap`, with the label's spelling,
+                // which reads back as its text, and so has its HTML (contract 3.3), but in an ATX
+                // heading or a table cell, which are one line, where it holds a line ending. A full
+                // reference would read back as its text and label in brackets, as an unbound one
+                // renders.
+                if spelling.is_none()
+                    && !defined
+                    && unwrap.is_some()
+                    && super::util::label_text::link_text_unwraps(document, node, self)
+                {
+                    let line = cell || self.stack.contains(&ConstructName::HeadingAtx);
+                    spelling = self
+                        .label_spelling(document, node, (reference_start, label, cell), None)
+                        .filter(|(spelling, _)| !line || !spelling.contains('\n'))
                         .map(Some);
                 }
             }
@@ -507,9 +538,9 @@ impl State<'_> {
             // text as it is.
             let unwrapped_away = fits
                 && self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap
-                && super::util::label_text::unwrapping_changes(document, node)
+                && super::util::label_text::link_text_unwraps(document, node, self)
                 && self
-                    .label_spelling(document, node, (reference_start, label, cell), false)
+                    .label_spelling(document, node, (reference_start, label, cell), None)
                     .is_some();
             if !fits {
                 self.output.truncate(start);
@@ -591,7 +622,10 @@ impl State<'_> {
     /// as spaces, it is tried first with those that are no hard breaks written as spaces with the
     /// spaces and tabs around them, as the text's are, then so with the line after each hard break
     /// indented, which what unwrapping joins on it could otherwise start a block, then with each a
-    /// space, then as it is.
+    /// space, then as it is. The line endings in the run of line endings, spaces and tabs, written
+    /// or encoded, that starts or ends the label stay in the first two where `unwrap` has the text
+    /// as `LineWrapping::Unwrap` writes it start or end with one, as unwrapping keeps that run at
+    /// an edge of the block.
     /// Then each is tried with its code spans written from the code of the text
     /// (`code_rewritten`). Written first in a link's text, `^` would read back as a footnote call
     /// where a footnote definition that is written binds what follows it. Without `unwrap`, the
@@ -601,7 +635,7 @@ impl State<'_> {
         document: &Document<S>,
         node: NodeIndex,
         (at, label, cell): (usize, &str, bool),
-        unwrap: bool,
+        unwrap: Option<[bool; 2]>,
     ) -> Option<(String, bool)> {
         let image = matches!(document.linked(node).kind, EventKind::Start(Tag::Image(_)));
         let written = String::from(&self.output[at..]);
@@ -614,9 +648,9 @@ impl State<'_> {
         }
         let one_line = written.contains('\n').then(|| written.replace('\n', " "));
         let mut candidates: Vec<Cow<'_, str>> = Vec::new();
-        if unwrap {
+        if let Some([first, last]) = unwrap {
             // The line endings that unwrapping keeps, in inline HTML, stay (#625).
-            let kept = if written.contains('\n') {
+            let mut kept = if written.contains('\n') {
                 super::util::label_text::kept_line_endings(
                     document,
                     node,
@@ -627,6 +661,9 @@ impl State<'_> {
             } else {
                 Vec::new()
             };
+            // So do those in the run of line endings, spaces and tabs that starts, or ends, the
+            // label, where the text as written starts, or ends, with a line ending.
+            kept.extend(label_edge_line_endings(&written, [first, last]));
             candidates.push(super::util::label_text::unwrapped_label(
                 &written, false, &kept,
             ));
@@ -650,7 +687,7 @@ impl State<'_> {
                 document,
                 node,
                 (&spelling, label),
-                (cell, unwrap),
+                (cell, unwrap.is_some()),
                 &mut tried,
             ) {
                 return Some(found);
@@ -674,7 +711,7 @@ impl State<'_> {
                     document,
                     node,
                     (&spelling, label),
-                    (cell, unwrap),
+                    (cell, unwrap.is_some()),
                     &mut tried,
                 ) {
                     return Some(found);
@@ -682,6 +719,60 @@ impl State<'_> {
             }
         }
         None
+    }
+
+    /// Whether the text of link or image `node`, as `LineWrapping::Unwrap` writes it
+    /// (`State::text_value`), starts, or ends where `last`, with a line ending past spaces and
+    /// tabs, which unwrapping keeps only at an edge of the block: the first, or last, text written
+    /// in it that is more than spaces and tabs, at any depth of attention, past sibling texts of
+    /// spaces and tabs alone, as a tree as parsed splits a run into, as its own spelling may write
+    /// that line ending `&#xA;`.
+    pub(super) fn unwrapped_edge<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeIndex,
+        last: bool,
+    ) -> bool {
+        let blank = [' ', '\t'];
+        let edge = |parent: NodeIndex| {
+            let first = document.linked(parent).first_child;
+            if last {
+                first.and_then(|first| document.linked(first).previous)
+            } else {
+                first
+            }
+        };
+        let mut child = self.nearest_written(document, edge(node), last);
+        loop {
+            match child.map(|at| (at, &document.linked(at).kind)) {
+                Some((at, EventKind::Text(value))) => {
+                    let value =
+                        self.text_value(document, at, value.resolve(document.source()).unwrap());
+                    let rest = if last {
+                        value.trim_end_matches(blank)
+                    } else {
+                        value.trim_start_matches(blank)
+                    };
+                    if !rest.is_empty() {
+                        return if last {
+                            rest.ends_with('\n')
+                        } else {
+                            rest.starts_with('\n')
+                        };
+                    }
+                    let sibling = if last {
+                        document.previous_sibling(at)
+                    } else {
+                        document.linked(at).next_sibling
+                    };
+                    child = self.nearest_written(document, sibling, last);
+                }
+                Some((at, EventKind::Start(_))) => {
+                    child = self.nearest_written(document, edge(at), last);
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// The writer's own spelling of the text of reference `node`, written at `output[text]`, with
@@ -758,7 +849,7 @@ impl State<'_> {
             spelling,
             &self.parse,
             cell,
-            unwrap,
+            unwrap.then_some(self),
         )?;
         Some((String::from(spelling), open))
     }
@@ -874,7 +965,7 @@ impl State<'_> {
     /// written with a backslash written with two spaces; the code spans with each size of backtick
     /// run made one longer; then each character, escape and numeric character reference as a
     /// decimal reference, which the writer never writes otherwise, so none is one already, line
-    /// feeds, which read back as the text a soft break is read as, last; and with unbound
+    /// feeds, which read back as the line ending written as it is, last; and with unbound
     /// references each with its leading `^` unescaped after it. Only the characters that the parser
     /// reads as text are spelled so (`label_text::text_ranges`), as those of HTML, code or an
     /// autolink have no other spelling, so they use up no try. Each is checked as the parser reads
@@ -981,7 +1072,7 @@ impl State<'_> {
                     &candidate,
                     &self.parse,
                     cell,
-                    unwrap,
+                    unwrap.then_some(&*self),
                 ) == Some(false)
             {
                 return true;
@@ -1506,35 +1597,236 @@ pub(super) fn item_task<S: AsRef<str>>(
     Some((paragraph, checked))
 }
 
-// Line endings in values are LF, and a CR is a character reference, so it is kept.
-pub(crate) fn unwrap_soft_line_breaks(value: &str) -> Cow<'_, str> {
-    if !value.contains('\n') {
-        return Cow::Borrowed(value);
-    }
-    let mut result = String::with_capacity(value.len());
-    let mut characters = value.chars().peekable();
+/// Whether `node` is emphasis, strong or strikethrough.
+fn is_attention(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
+    )
+}
 
-    while let Some(character) = characters.next() {
-        match character {
-            '\n' => {
-                while matches!(result.chars().next_back(), Some(' ' | '\t')) {
-                    result.pop();
+/// Whether each emphasis, strong or strikethrough in phrasing block `block`, `block` included, in
+/// document order, holds no content: only text of spaces, tabs and line endings, empty inline
+/// HTML, and attention that holds none (`unwrapped_values`), found in one walk, as the attention
+/// left passes what it holds to the attention around it.
+fn blank_attention<S: AsRef<str>>(document: &Document<S>, block: NodeIndex) -> Vec<bool> {
+    let mut blank = Vec::new();
+    // The attention open around the node, as indexes into `blank`.
+    let mut open: Vec<usize> = Vec::new();
+    let mut at = Some(block);
+    while let Some(node) = at {
+        let linked = document.linked(node);
+        let content = match &linked.kind {
+            kind if is_attention(kind) => {
+                blank.push(true);
+                if linked.first_child.is_some() {
+                    open.push(blank.len() - 1);
+                    at = linked.first_child;
+                    continue;
                 }
-
-                while characters
-                    .peek()
-                    .is_some_and(|next| matches!(*next, ' ' | '\t'))
-                {
-                    characters.next();
-                }
-
-                result.push(' ');
+                false
             }
-            _ => result.push(character),
+            EventKind::Text(value) => !value
+                .resolve(document.source())
+                .unwrap()
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\n')),
+            EventKind::Html {
+                value,
+                block: false,
+            } => !value.resolve(document.source()).unwrap().is_empty(),
+            _ => node != block,
+        };
+        if content {
+            if let Some(&top) = open.last() {
+                blank[top] = false;
+            }
+        }
+        if linked.first_child.is_some() {
+            at = linked.first_child;
+            continue;
+        }
+        let mut current = node;
+        at = loop {
+            if current == block {
+                break None;
+            }
+            let linked = document.linked(current);
+            if linked.next_sibling.is_some() {
+                break linked.next_sibling;
+            }
+            current = linked.parent.expect("the block holds the node");
+            if is_attention(&document.linked(current).kind) {
+                let left = open.pop().expect("the attention is open");
+                if !blank[left] {
+                    if let Some(&top) = open.last() {
+                        blank[top] = false;
+                    }
+                }
+            }
+        };
+    }
+    blank
+}
+
+/// The text values of phrasing block `block` that `LineWrapping::Unwrap` writes otherwise than
+/// they are, by node, sorted (contract 3.3). Each run of spaces, tabs and line endings that holds a
+/// line ending, and that has content before and after it in the block, is one space; one at an
+/// edge of the block, with only the starts of inline containers before it or only their ends
+/// after it, is kept, and written as without unwrapping. A run goes on through sibling text, past
+/// empty inline HTML, as normalizing joins it; the space is written in the text where the run ends,
+/// and the texts before it lose their part of the run. The block is a paragraph, heading, table
+/// cell or document, or the node written on its own that holds the text. Text of whitespace alone
+/// and what writes nothing is no content, and nor is a container's start before the run, or its
+/// end after it, nor the start or end of emphasis, strong or strikethrough that holds no content,
+/// as normalizing moves its spaces, tabs and line endings out and removes it, so that the runs of
+/// a tree as parsed are written as its normalized tree's are.
+/// Line endings in values are LF, and a CR is a character reference, so it is content.
+pub(crate) fn unwrapped_values<S: AsRef<str>>(
+    document: &Document<S>,
+    block: NodeIndex,
+) -> Vec<(NodeIndex, String)> {
+    let blank = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n');
+    // Each text, with how many container ends and other content are before it, how many
+    // container starts and other content, and whether it follows the text before it as a sibling,
+    // with only what writes nothing between them.
+    let mut texts: Vec<(NodeIndex, &str, usize, usize, bool)> = Vec::new();
+    let (mut closed, mut opened) = (0, 0);
+    // Whether each attention counts, in document order, and so each that is open.
+    let mut counts = blank_attention(document, block)
+        .into_iter()
+        .map(|blank| !blank);
+    let mut open = Vec::new();
+    let mut sibling = false;
+    let mut at = Some(block);
+    while let Some(node) = at {
+        let linked = document.linked(node);
+        match &linked.kind {
+            kind @ EventKind::Start(_) => {
+                let attention = is_attention(kind);
+                let count = !attention || counts.next().expect("each attention is judged");
+                opened += usize::from(count);
+                sibling = false;
+                if linked.first_child.is_some() {
+                    if attention {
+                        open.push(count);
+                    }
+                    at = linked.first_child;
+                    continue;
+                }
+                closed += usize::from(count);
+            }
+            EventKind::Text(value) => {
+                let value = value.resolve(document.source()).unwrap();
+                texts.push((node, value, closed, opened, sibling));
+                sibling = true;
+                if !value.bytes().all(blank) {
+                    closed += 1;
+                    opened += 1;
+                }
+            }
+            EventKind::Html {
+                value,
+                block: false,
+            } if value.resolve(document.source()).unwrap().is_empty() => {}
+            _ => {
+                closed += 1;
+                opened += 1;
+                sibling = false;
+            }
+        }
+        // The next node in document order, counting the ends of the containers left.
+        let mut current = node;
+        at = loop {
+            if current == block {
+                break None;
+            }
+            let linked = document.linked(current);
+            if linked.next_sibling.is_some() {
+                break linked.next_sibling;
+            }
+            current = linked.parent.expect("the block holds the node");
+            let count = !is_attention(&document.linked(current).kind)
+                || open.pop().expect("the attention is open");
+            closed += usize::from(count);
+            sibling = false;
+        };
+    }
+    // Whether content is after text `index`, past its own.
+    let after = |index: usize| {
+        let (_, value, _, before, _) = texts[index];
+        opened - before - usize::from(!value.bytes().all(blank)) > 0
+    };
+    // The edits, in order: each text's index, the range of the run in it, and what it is written
+    // as. The open run: whether content is before it, its first edit, and whether it holds a line
+    // ending.
+    let mut edits: Vec<(usize, core::ops::Range<usize>, &str)> = Vec::new();
+    let mut open: Option<(bool, usize, bool)> = None;
+    let close = |edits: &mut Vec<(usize, core::ops::Range<usize>, &str)>,
+                 (before, first, line): (bool, usize, bool),
+                 after: bool| {
+        if line && before && after {
+            let last = edits.len() - 1;
+            for edit in &mut edits[first..last] {
+                edit.2 = "";
+            }
+            edits[last].2 = " ";
+        } else {
+            edits.truncate(first);
+        }
+    };
+    for (index, &(_, value, before, _, sibling)) in texts.iter().enumerate() {
+        let bytes = value.as_bytes();
+        // A run open at the end of the text before goes on only through its sibling, and ends
+        // before content.
+        if let Some(run) = open {
+            if !sibling {
+                close(&mut edits, run, after(index - 1));
+                open = None;
+            } else if bytes.first().is_some_and(|&byte| !blank(byte)) {
+                close(&mut edits, run, true);
+                open = None;
+            }
+        }
+        let mut start = 0;
+        while let Some(offset) = bytes[start..].iter().position(|&byte| blank(byte)) {
+            let run = start + offset;
+            let end = bytes[run..]
+                .iter()
+                .position(|&byte| !blank(byte))
+                .map_or(bytes.len(), |length| run + length);
+            let current = open.get_or_insert((run > 0 || before > 0, edits.len(), false));
+            current.2 |= bytes[run..end].contains(&b'\n');
+            edits.push((index, run..end, ""));
+            if end == bytes.len() {
+                break;
+            }
+            close(&mut edits, open.take().unwrap(), true);
+            start = end;
         }
     }
-
-    Cow::Owned(result)
+    if let Some(run) = open {
+        close(&mut edits, run, after(texts.len() - 1));
+    }
+    let mut values = Vec::new();
+    let mut edits = edits.into_iter().peekable();
+    while let Some(&(index, ..)) = edits.peek() {
+        let (id, value, ..) = texts[index];
+        let mut written = String::with_capacity(value.len());
+        let mut from = 0;
+        while let Some((_, range, replacement)) = edits.next_if(|edit| edit.0 == index) {
+            written.push_str(&value[from..range.start]);
+            written.push_str(replacement);
+            from = range.end;
+        }
+        written.push_str(&value[from..]);
+        // A run's last piece may be written as it is, as one space.
+        if written != value {
+            values.push((id, written));
+        }
+    }
+    values.sort_unstable_by_key(|&(id, _)| id);
+    values
 }
 
 /// Whether link text written as `text` reads back bound to what label `label` is bound to: the
@@ -1547,10 +1839,35 @@ fn same_label(text: &str, label: &str) -> bool {
     text_key == label_key
 }
 
+/// The offsets of the line endings written as they are in the run of line endings, spaces and
+/// tabs, written or encoded, that starts `label`, where `first`, and in the one that ends it, where
+/// `last`: those that `LineWrapping::Unwrap` keeps in a shortcut or collapsed reference's label
+/// where its text as it writes it starts, or ends, with a line ending, as unwrapping keeps that
+/// run at an edge of the block (`State::unwrapped_edge`).
+pub(super) fn label_edge_line_endings(label: &str, [first, last]: [bool; 2]) -> Vec<usize> {
+    if !first && !last {
+        return Vec::new();
+    }
+    let mut units = Vec::new();
+    let mut at = 0;
+    while at < label.len() {
+        let (length, character) = text_unit(&label[at..]);
+        units.push((at, matches!(character, Some(' ' | '\t' | '\n'))));
+        at += length;
+    }
+    let leading = units.iter().take_while(|unit| unit.1).count();
+    let trailing = units.len() - units.iter().rev().take_while(|unit| unit.1).count();
+    (units[..leading].iter().filter(|_| first))
+        .chain(units[trailing..].iter().filter(|_| last))
+        .map(|&(at, _)| at)
+        .filter(|&at| label.as_bytes()[at] == b'\n')
+        .collect()
+}
+
 /// The first unit of written text `rest`, as `respell_link_text` spells it otherwise: an escape
 /// or numeric character reference, as the character it gives, or a character, as itself, but
 /// none for a control character other than a tab or line feed, which a reference to would read
-/// otherwise. A line feed reads back from `&#10;` as the text that a soft break is read as. Other
+/// otherwise. A line feed reads back from `&#10;` as the line ending written as it is. Other
 /// text, such as a named reference, is taken a character at a time, and its spellings do not
 /// read back.
 fn text_unit(rest: &str) -> (usize, Option<char>) {
@@ -1617,25 +1934,59 @@ pub(super) fn push_piped(output: &mut String, value: &str, cell: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::unwrap_soft_line_breaks;
-    use alloc::borrow::Cow;
+    use super::unwrapped_values;
+    use crate::{Document, NodeIndex, ParseOptions};
+    use alloc::{string::String, vec::Vec};
+
+    /// The value of each text in the first block of `source` as `LineWrapping::Unwrap` writes it,
+    /// joined by `|`.
+    fn written(source: &str) -> String {
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let block = document.linked(NodeIndex::ROOT).first_child.unwrap();
+        let values = unwrapped_values(&document, block);
+        document
+            .nodes()
+            .descendants(block)
+            .filter_map(|id| match &document.linked(id).kind {
+                crate::stream::EventKind::Text(value) => Some(
+                    values
+                        .iter()
+                        .find(|(changed, _)| *changed == id)
+                        .map_or_else(
+                            || String::from(value.resolve(document.source()).unwrap()),
+                            |(_, value)| value.clone(),
+                        ),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
 
     #[test]
-    fn unwrapping_borrows_unchanged_text_and_keeps_non_line_whitespace() {
-        for value in ["", "plain", " é\tα \u{a0}\0", "a\rb"] {
-            assert!(
-                matches!(unwrap_soft_line_breaks(value), Cow::Borrowed(actual) if actual == value)
-            );
-        }
-        for (value, expected) in [
-            ("a \t\n \tb", "a b"),
-            ("\n\n", " "),
-            ("\t\n \t\nb\t ", " b\t "),
-            ("é\u{a0} \n \tα", "é\u{a0} α"),
-            ("a\r\nb", "a\r b"),
-            ("a\0\nb\0", "a\0 b\0"),
+    fn unwrapping_joins_runs_between_content_and_keeps_those_at_edges() {
+        for (source, expected) in [
+            // Between content, a run is one space, and other whitespace stays.
+            ("a&#x9; \n \tb\n", "a|| |b"),
+            ("\u{e9}&#xA0; \n \t\u{3b1}\n", "\u{e9}|\u{a0}| |\u{3b1}"),
+            ("a&#xD;\nb\n", "a|\r| b"),
+            ("a\t b\n", "a\t b"),
+            // Through sibling text, written as one space where it ends.
+            ("a&#x20;\nb\n", "a|| b"),
+            ("a\n&#x20;&#x9;b\n", "a|| |b"),
+            ("a&#xA;\nb\n", "a|| b"),
+            // At the edges of the block, past the edges of containers, it is kept.
+            ("&#x20;\nb\n", " |\nb"),
+            ("x [a\n](u)\n===\n", "x |a\n"),
+            ("x ![a\n](u)\n===\n", "x |a\n"),
+            ("[&#xA;a](u) b\n", "\n|a| b"),
+            ("a&#xA;\n", "a|\n"),
+            // But not past what a container holds, nor its start after it or its end before.
+            ("[a](u)&#xA;b\n", "a| |b"),
+            ("a&#xA;[](u)\n", "a| "),
+            ("![](u)&#xA;b\n", " |b"),
         ] {
-            assert_eq!(unwrap_soft_line_breaks(value), expected);
+            assert_eq!(written(source), expected, "{:?}", source);
         }
     }
 }

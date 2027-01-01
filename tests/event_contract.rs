@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use base_markdown::stream::Target;
 use base_markdown::{
@@ -625,7 +625,7 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     // Phrasing and flow cannot share a parent, so each group is a document of its own.
     let groups = vec![vec![
         EventKind::Text(Text::Source(0..1)),
-        EventKind::SoftBreak(Text::Literal("\n")),
+        EventKind::Text(Text::Literal("\n")),
         EventKind::Text(Text::Value(Cow::Borrowed("x"))),
     ]];
     for kinds in groups {
@@ -644,25 +644,15 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
                     let node = ast.view().node(current).unwrap();
                     assert_eq!(node.parent().map(|parent| parent.id()), Some(root));
                     id = node.next_sibling().map(|next| next.id());
-                    if matches!(node.kind(), EventKind::Text(_)) {
-                        let resolution = ast.resolution();
-                        let value =
-                            format!("{}!", resolution.node(current).unwrap().text_content());
-                        ast.set_text(current, value).unwrap();
-                    } else {
-                        ast.set_text(current, "\n").unwrap();
-                    }
+                    assert!(matches!(node.kind(), EventKind::Text(_)));
+                    let resolution = ast.resolution();
+                    let value = format!("{}!", resolution.node(current).unwrap().text_content());
+                    ast.set_text(current, value).unwrap();
                 }
                 let view = ast.view();
                 for event in view.events() {
-                    match event.unwrap().kind {
-                        EventKind::Text(value) => {
-                            assert!(value.resolve(view.source()).unwrap().ends_with('!'))
-                        }
-                        EventKind::SoftBreak(value) => {
-                            assert_eq!(value.resolve(view.source()).unwrap(), "\n")
-                        }
-                        _ => {}
+                    if let EventKind::Text(value) = event.unwrap().kind {
+                        assert!(value.resolve(view.source()).unwrap().ends_with('!'))
                     }
                 }
             })
@@ -711,7 +701,7 @@ fn writer_failures_propagate_from_every_output_position() {
     let cases = [
         "# A &amp; `b` <i>c</i> ![d](x \"t\")\n\n> - *a* **b** ~~c~~\n\n42. next\n\n---",
         "| a | b | c | d |\n| :- | -: | :-: | - |\n| & | < | > | x |",
-        "[a](x%20y/?a=b&c=d \"t&\\\"\") ![a *b*](x \"t&\")\n\n- [x] a\n- [ ] b\n\nline  \nbreak\\\nend",
+        "[a](x%20y/?a=b&c=d \"t&\\\"\") ![a *b*\nc](x \"t&\")\n\n- [x] a\n- [ ] b\n\nline  \nbreak\\\nend",
         "ruby:`<&>` $x&y$\n\n```rust\n<&>\n```\n\n```math\nx&y\n```\n\n<script>x\0</script>",
         "Note[^x], again[^x], code[^y].\n\n[^x]: a &amp; b\n\n[^y]:\n    ```\n    a\n    ```",
         "1. ordinary\n\n9. numbered",
@@ -1137,7 +1127,7 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
         wrap(
             &[Tag::Heading(1)],
             vec![
-                EventKind::SoftBreak(Text::Literal("\n")),
+                EventKind::Text(Text::Literal("\n")),
                 EventKind::Code {
                     value: Text::Literal("x"),
                     language: None,

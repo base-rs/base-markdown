@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_line_ending.rs` that write a tree that is not normalized (`super`).
 
@@ -16,10 +16,11 @@ use pretty_assertions::assert_eq;
 use support::session::Read;
 
 #[test]
-fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
-    // A soft break after another, which normalizing joins into it (#492), is written as `&#xA;`,
-    // which reads back as text `\n`, which is written so too and ends no line (#609), so
-    // whitespace after it is written as it is. After a raw line ending it is encoded.
+fn whitespace_after_an_encoded_line_ending_is_written_as_it_is() {
+    // A line ending in text after another is written as `&#xA;`, as two raw would make a blank
+    // line, which reads back as text `\n` and ends no line, so whitespace after it is written as it
+    // is. After a raw line ending it is encoded. Each line ending here is a text of its own, which
+    // normalizing would join.
     for (children, expected) in [
         (&[Some("a"), None, None, Some(" b")][..], "a\n&#xA; b\n"),
         (&[Some("a"), None, None, Some("\tb")], "a\n&#xA;\tb\n"),
@@ -27,10 +28,13 @@ fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
             &[Some("a"), None, None, None, Some(" b")],
             "a\n&#xA;\n&#x20;b\n",
         ),
-        (&[Some("a"), None, None, Some("\n b")], "a\n&#xA;&#xA; b\n"),
+        (
+            &[Some("a"), None, None, Some("\n b")],
+            "a\n&#xA;\n&#x20;b\n",
+        ),
     ] {
-        // The second soft break reads back as text, so compare the HTML rather than the trees.
-        let built = with_soft_breaks(children);
+        // The texts read back joined, so compare the HTML rather than the trees.
+        let built = with_line_endings(children);
         let output = to_markdown(&built).unwrap();
         assert_eq!(output, expected, "{children:?}");
         let reparsed =
@@ -46,8 +50,7 @@ fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
         assert_eq!(to_markdown(&reparsed).unwrap(), output, "{children:?}");
     }
     // In a table cell every line ending is a reference, which reads back as one, so whitespace
-    // next to it stays as it is. A cell holds no soft break, so `None` is a line ending in text
-    // there.
+    // next to it stays as it is.
     for (children, expected) in [
         (&[Some("a"), None, Some(" b")][..], "| a&#xA; b |"),
         (&[Some("a"), None, Some("\tb")], "| a&#xA;\tb |"),
@@ -67,23 +70,52 @@ fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
             .iter()
             .map(|child| Some(child.unwrap_or("\n")))
             .collect();
-        let document = support::normalized(in_cell(with_soft_breaks(&text)));
+        let document = support::normalized(in_cell(with_line_endings(&text)));
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, format!("{expected}\n| --- |\n"), "{children:?}");
         let reparsed =
             support::normalized(Document::parse(output.clone(), &ParseOptions::default()).unwrap());
         assert_eq!(to_markdown(&reparsed).unwrap(), output, "{children:?}");
     }
-    // A soft break moved out of emphasis is written the same.
+    // A line ending moved out of emphasis is written the same.
     assert_source("a\n&#xA;&#x20;*b*", "a\n&#xA; *b*\n");
     // So is literal text that reads `&#xA;`.
     assert_source("\\&#xA; b", "\\&#xA; b\n");
 }
 
 #[test]
-fn line_starts_after_an_encoded_soft_break_are_written_as_they_are() {
-    // A soft break after another is written as `&#xA;`, which reads back as text `\n`, which is
-    // written so too and starts no line (#609), so what follows is not escaped, as it was (#125).
+fn a_marker_before_text_that_ends_the_block_is_escaped() {
+    // A list marker that starts a line before a space or tab and a line ending that ends the
+    // block, which is written `&#xA;`, is escaped, the space or tab written as it is, whether
+    // they are in the marker's text or, as here, the next.
+    let unwrap = base_markdown::MarkdownOptions {
+        line_wrapping: base_markdown::LineWrapping::Unwrap,
+        ..base_markdown::MarkdownOptions::default()
+    };
+    for (options, children, expected) in [
+        (None, ["a\n-", " \n"], "a\n\\- &#xA;\n"),
+        (None, ["a\n-", "\t\n"], "a\n\\-\t&#xA;\n"),
+        (None, ["a\n1.", " \n"], "a\n1\\. &#xA;\n"),
+        (Some(&unwrap), [" \n-", " \n"], "&#x20;\n\\- &#xA;\n"),
+    ] {
+        let write = |children: &[Option<&str>]| {
+            let document = with_line_endings(children);
+            match options {
+                Some(options) => base_markdown::to_markdown_with_options(&document, options),
+                None => to_markdown(&document),
+            }
+            .unwrap()
+        };
+        let joined = children.concat();
+        assert_eq!(write(&[Some(&joined)]), expected, "{children:?}");
+        assert_eq!(write(&children.map(Some)), expected, "{children:?}");
+    }
+}
+
+#[test]
+fn line_starts_after_an_encoded_line_ending_are_written_as_they_are() {
+    // A line ending in text after another is written as `&#xA;`, which reads back as text `\n` and
+    // starts no line, so what follows is not escaped, as it was (#125).
     let list = Tag::List {
         start: None,
         tight: true,
@@ -119,7 +151,7 @@ fn line_starts_after_an_encoded_soft_break_are_written_as_they_are() {
             ("a#", "a#"),
         ] {
             let document = in_block(&[Some("a"), None, None, Some(value)], containers);
-            // Written as it is, as normalizing joins the two soft breaks (#492).
+            // Written as it is, as the texts would be once joined.
             let output = to_markdown(&document).unwrap();
             // A heading of more than one line is written as a setext heading.
             let lines = format!("{first}a\n{rest}&#xA;{written}\n");
@@ -165,15 +197,16 @@ fn line_starts_after_an_encoded_soft_break_are_written_as_they_are() {
     }
 }
 
-/// A paragraph built from `children`, where `None` is a soft break, which the fixture cannot build.
-fn with_soft_breaks(children: &[Option<&str>]) -> Document<String> {
+/// A paragraph built from `children`, where `None` is text of a line ending, unnormalized, which
+/// the fixture cannot build.
+fn with_line_endings(children: &[Option<&str>]) -> Document<String> {
     in_block(children, &[])
 }
 
-/// A document of a paragraph built from `children`, where `None` is a soft break, in nested
-/// `containers`, or of a heading of that phrasing, where the last container is a heading. It is
-/// given as events, as `Node::document` gives a fixture's tree, so that the writer meets soft
-/// breaks in a row, which edits, whose commit normalizes them into one, would not leave.
+/// A document of a paragraph built from `children`, where `None` is text of a line ending, in
+/// nested `containers`, or of a heading of that phrasing, where the last container is a heading.
+/// It is given as events, as `Node::document` gives a fixture's tree, so that the writer meets
+/// texts in a row, which edits, whose commit normalizes them into one, would not leave.
 fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<String> {
     use base_markdown::stream::Event;
     let options = ParseOptions {
@@ -196,7 +229,7 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
     for child in children {
         events.push(match child {
             Some(value) => EventKind::Text(Value::from(value.to_string())),
-            None => EventKind::SoftBreak(Value::Literal("\n")),
+            None => EventKind::Text(Value::Literal("\n")),
         });
     }
     events.extend(open.iter().rev().map(|tag| EventKind::End(tag.kind())));

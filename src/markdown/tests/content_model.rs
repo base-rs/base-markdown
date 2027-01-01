@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/content_model.rs` that write a tree that is not normalized (`super`).
 
@@ -64,17 +64,13 @@ fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
     )));
 }
 
-// A table cell is one line, so it holds no soft or hard break at any depth, which the parser never
-// reads there, on every path (#214).
-// A table cell is one line, so it has no spelling for a soft or hard break at any depth, which the
-// parser never reads there (#214). The rule looks at ancestors, so it is one of spellability
-// (contract 1.2): every path adds the break, the writer refuses it, and the renderer writes it.
+// A table cell is one line, so it has no spelling for a hard break at any depth, which the parser
+// never reads there (#214). The rule looks at ancestors, so it is one of spellability (contract
+// 1.2): every path adds the break, the writer refuses it, and the renderer writes it. A line ending
+// in text is written `&#xA;` there.
 #[test]
 fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
-    for line_break in [
-        EventKind::HardBreak,
-        EventKind::SoftBreak(Text::Literal("\n")),
-    ] {
+    for line_break in [EventKind::HardBreak] {
         let document = Document::parse("| a |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
         edit(document, |mut document| {
             let table = first(&document, document.root_id());

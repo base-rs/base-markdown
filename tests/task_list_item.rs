@@ -2,7 +2,7 @@
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2024, by Titus Wormer.
 // Copyright, 2023, by cel.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 
@@ -526,8 +526,8 @@ fn task_markers_after_definitions_are_linear() {
 #[test]
 fn a_checkbox_renders_with_one_space_after_it() {
     // The whitespace after the marker is its syntax, not text, so the renderer writes one space
-    // after the checkbox whatever the source had, as cmark-gfm does, but before a soft break,
-    // whose line ending follows the checkbox directly.
+    // after the checkbox whatever the source had, as cmark-gfm does, but before text that starts
+    // with a line ending, which follows the checkbox directly.
     let checkbox = "<input type=\"checkbox\" disabled=\"\" />";
     for (source, after) in [
         ("- [ ] a", " a"),
@@ -831,7 +831,7 @@ fn task_leaf(random: &mut Random) -> EventKind<'static> {
         0 => EventKind::Start(Tag::Paragraph),
         1 => EventKind::Text(stream::Text::Literal("a")),
         2 => EventKind::Text(stream::Text::Literal(" ")),
-        3 => EventKind::SoftBreak(stream::Text::Literal("\n")),
+        3 => EventKind::Text(stream::Text::Literal("\n")),
         4 => EventKind::HardBreak,
         5 => EventKind::Start(Tag::Item {
             checked: Some(false),

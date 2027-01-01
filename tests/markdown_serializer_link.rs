@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 // The sweep sizes, which `cargo bake test:fuzz` finds by this module and runs at their full size.
@@ -989,7 +989,7 @@ fn edits_around_a_link_that_would_start_a_definition_read_back() {
         .next()
         .unwrap()
         .children()
-        .filter(|node| !matches!(node.kind(), EventKind::Text(_) | EventKind::SoftBreak(_)))
+        .filter(|node| !matches!(node.kind(), EventKind::Text(_)))
         .collect();
     let link = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Link { .. }));
     let outcomes = support::parallel::map(sweep::size(20_000, 200_000), |input| {

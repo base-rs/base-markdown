@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use crate::{stream::EventKind, Committed, NodeRef};
 use alloc::{collections::BTreeMap, string::String};
@@ -10,10 +10,9 @@ pub(crate) fn semantic_text<'a, const HEADING: bool>(
     source: &'a str,
 ) -> Option<&'a str> {
     let value = match kind {
-        EventKind::Text(value)
-        | EventKind::SoftBreak(value)
-        | EventKind::Code { value, .. }
-        | EventKind::Html { value, .. } => value,
+        EventKind::Text(value) | EventKind::Code { value, .. } | EventKind::Html { value, .. } => {
+            value
+        }
         EventKind::CodeBlock { value, .. } if !HEADING => value,
         EventKind::HardBreak => return Some("\n"),
         _ => return None,

@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The report of a commit's repairs (`Editor::commit_into`): a test for each kind of repair, that
 //! applies it, and checks its class, a transparent kind's commit rendering as before and a
@@ -10,7 +10,7 @@ mod helpers;
 mod support;
 use helpers::{
     attention, build_root_with, code, concat, emphasis, event, hard, html, link, paragraph,
-    separator, soft, text,
+    separator, text,
 };
 use support::session::{Read, Tree};
 
@@ -754,11 +754,11 @@ fn remove_empty_phrasing() {
     assert_repair(committed, RepairKind::RemoveEmptyPhrasing);
 }
 
-// The renderer writes a space after a task's checkbox before what comes first, but before a soft
-// break.
+// The renderer writes a space after a task's checkbox before what comes first, but before text that
+// starts with a line ending.
 #[test]
 fn remove_empty_phrasing_in_task() {
-    let committed = built(task(paragraph(vec![text(""), soft(), text("a")])));
+    let committed = built(task(paragraph(vec![html(""), text("\na")])));
     assert_eq!(entries(&committed), [(0, "remove-empty-phrasing-in-task")]);
     assert_repair(committed, RepairKind::RemoveEmptyPhrasingInTask);
 }
@@ -770,11 +770,14 @@ fn join_code() {
     assert_repair(committed, RepairKind::JoinCode);
 }
 
+// Text after a hard break that starts with a line ending is content, written `&#xA;` there, so
+// only the text is joined.
 #[test]
-fn join_breaks() {
-    let committed = built(paragraph(vec![text("a"), hard(), soft(), text("b")]));
-    assert_eq!(entries(&committed), [(0, "join-breaks")]);
-    assert_repair(committed, RepairKind::JoinBreaks);
+fn text_after_a_hard_break_is_joined_only() {
+    let committed = built(paragraph(vec![text("a"), hard(), text("\n"), text("b")]));
+    assert_eq!(entries(&committed), [(0, "join-text")]);
+    assert_eq!(committed.markdown.as_deref(), Some("a\\\n&#xA;b\n"));
+    assert_repair(committed, RepairKind::JoinText);
 }
 
 #[test]
@@ -819,10 +822,10 @@ fn move_whitespace_out_of_attention() {
     }
 }
 
-// At the end, and a soft break at the start.
+// A hard break at the end, alone or after another; a line ending in text is content, which stays.
 #[test]
 fn trim_breaks() {
-    for phrasing in [vec![text("a"), hard()], vec![soft(), text("a")]] {
+    for phrasing in [vec![text("a"), hard()], vec![text("a"), hard(), hard()]] {
         let committed = built(paragraph(phrasing));
         assert_eq!(entries(&committed), [(0, "trim-breaks")]);
         assert_repair(committed, RepairKind::TrimBreaks);
@@ -945,65 +948,52 @@ fn html_block(value: &'static str) -> Result<Event<'static>, StreamError> {
     })
 }
 
-// A soft break in a table cell or a heading of level 3 to 6, which are one line, becomes text of
-// its line ending, as the renderer writes it, written `&#xA;`, and one in an image there a space,
-// as the renderer writes it in the alternative text.
+// A line ending in text in a table cell or a heading of level 3 to 6, which are one line, is
+// written `&#xA;`, so the text is only joined; one in an image there renders as a space in the
+// alternative text, as anywhere, and the heading's anchor reads it as a line ending, dropping one
+// that ends the heading's text.
 #[test]
-fn soft_break_to_text() {
+fn a_line_ending_in_text_on_one_line_is_only_joined() {
     for (blocks, written) in [
         (
-            table(vec![text("a"), soft(), text("b")]),
+            table(vec![text("a"), text("\n"), text("b")]),
             "| a&#xA;b |\n| --- |\n",
         ),
         (
-            heading(4, vec![text("a"), soft(), text("b")]),
+            heading(4, vec![text("a"), text("\n"), text("b")]),
             "#### a&#xA;b\n",
         ),
         (
-            table(image(vec![text("a"), soft(), text("b")])),
-            "| ![a b](/i) |\n| --- |\n",
+            table(image(vec![text("a"), text("\n"), text("b")])),
+            "| ![a&#xA;b](/i) |\n| --- |\n",
         ),
     ] {
         let committed = built(blocks);
-        assert_eq!(
-            entries(&committed),
-            [(0, "join-text"), (0, "soft-break-to-text")]
-        );
+        assert_eq!(entries(&committed), [(0, "join-text")]);
         assert_eq!(committed.markdown.as_deref(), Some(written));
-        assert_repair(committed, RepairKind::SoftBreakToText);
+        assert_repair(committed, RepairKind::JoinText);
     }
-}
-
-// In an image in a heading of level 3 to 6, a soft break becomes text of its line ending, as
-// outside the image, which the alternative text renders where it rendered a space: the heading's
-// anchor reads a soft break as a line ending, and drops one that ends the heading's text, so a
-// space there would change it, decided by the maintainer on 2026-12-30.
-#[test]
-fn heading_alt_soft_break_to_text() {
     // The anchor in HTML rendered with heading IDs, as the second of `options` is.
     let anchor = |html: &str| html.split('"').nth(1).unwrap().to_owned();
     for (children, written, id) in [
         (
-            vec![text("a"), soft(), text("b")],
+            vec![text("a"), text("\n"), text("b")],
             "### ![a&#xA;b](/i)\n",
             "a-b",
         ),
-        (vec![text("a"), soft()], "### ![a&#xA;](/i)\n", "a"),
+        (vec![text("a"), text("\n")], "### ![a&#xA;](/i)\n", "a"),
     ] {
         let committed = built(heading(3, image(children)));
-        assert_eq!(
-            entries(&committed),
-            [(0, "join-text"), (0, "heading-alt-soft-break-to-text")]
-        );
+        assert_eq!(entries(&committed), [(0, "join-text")]);
         assert_eq!(committed.markdown.as_deref(), Some(written));
         assert_eq!(anchor(&committed.before[1]), id);
         assert_eq!(anchor(&committed.after[1]), id);
-        assert_repair(committed, RepairKind::HeadingAltSoftBreakToText);
     }
 }
 
 // A hard break there becomes text of a line ending too, which renders as one rather than as
-// `<br />`, and in an image, where the renderer writes a space, a line ending as well.
+// `<br />`, and in an image a line ending as well, which renders as the space the hard break did
+// in the alternative text, so there the structural repair leaves the HTML as it was.
 #[test]
 fn hard_break_to_text() {
     for (blocks, written) in [
@@ -1016,8 +1006,8 @@ fn hard_break_to_text() {
             "###### a&#xA;b\n",
         ),
         (
-            table(image(vec![text("a"), hard(), text("b")])),
-            "| ![a&#xA;b](/i) |\n| --- |\n",
+            table(emphasis(vec![text("a"), hard(), text("b")])),
+            "| *a&#xA;b* |\n| --- |\n",
         ),
     ] {
         let committed = built(blocks);
@@ -1028,6 +1018,16 @@ fn hard_break_to_text() {
         assert_eq!(committed.markdown.as_deref(), Some(written));
         assert_repair(committed, RepairKind::HardBreakToText);
     }
+    let committed = built(table(image(vec![text("a"), hard(), text("b")])));
+    assert_eq!(
+        entries(&committed),
+        [(0, "join-text"), (0, "hard-break-to-text")]
+    );
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| ![a&#xA;b](/i) |\n| --- |\n")
+    );
+    assert_eq!(committed.before, committed.after);
 }
 
 // Inline code in a cell with a `|` after an odd number of backslashes, which the parser takes the
@@ -1134,9 +1134,9 @@ fn drop_cell_line_tabulations() {
         committed.markdown.as_deref(),
         Some("| a | *b* |\n| --- | --- |\n")
     );
-    // A cell that its children's normalization leaves empty, as the trim of its breaks, has none to
-    // drop.
-    let committed = built(table2(vec![text("a")], vec![soft()]));
+    // A cell that its children's normalization leaves empty, as the trim of its hard breaks, has
+    // none to drop.
+    let committed = built(table2(vec![text("a")], vec![hard()]));
     assert_eq!(entries(&committed), [(0, "trim-breaks")]);
     assert_eq!(
         committed.markdown.as_deref(),
@@ -1248,10 +1248,11 @@ fn first_line_reads_as_block() {
             paragraph(link(vec![html("<!--]:x\n-->")])),
             "&#x20;[<!--]:x\n-->](http://a.b)\n",
         ),
-        // A heading of level 1 with a break is written setext, so its first line is the block's.
+        // A heading of level 1 with a hard break is written setext, so its first line is the
+        // block's.
         (
-            heading(1, vec![html("<div>"), soft(), text("a")]),
-            "&#x20;<div>\na\n=\n",
+            heading(1, vec![html("<div>"), hard(), text("a")]),
+            "&#x20;<div>\\\na\n=\n",
         ),
         // An inline document is written as a paragraph's content.
         (vec![html("<div>"), text(" a")], "&#x20;<div> a\n"),
@@ -1266,6 +1267,11 @@ fn first_line_reads_as_block() {
         assert_eq!(committed.markdown.as_deref(), Some(written));
         assert_repair(committed, RepairKind::FirstLineReadsAsBlock);
     }
+    // One with a line ending in text is written ATX after HTML that would start a block, which
+    // writes it `&#xA;`, so it needs no space.
+    let committed = built(heading(1, vec![html("<div>"), text("\na")]));
+    assert_eq!(entries(&committed), []);
+    assert_eq!(committed.markdown.as_deref(), Some("# <div>&#xA;a\n"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The writer follows the dialect a document was parsed with, `Document::parse_options` (#257):
 //! it writes what those options read, and where no spelling reads back under them, returns
@@ -106,7 +106,7 @@ fn inline_code_info() {
         (&[], "a&#x20;www.a:`c`", "a www.a:`c`\n"),
         (&[], "&#x28;www.a:`c`", "(www.a:`c`\n"),
         (&[], "a&#x2A;www.a:`c`", "a\\*www.a:`c`\n"),
-        (&[], "a&#xA;www.a:`c`", "a&#xA;www.a:`c`\n"),
+        (&[], "a&#xA;www.a:`c`", "a\nwww.a:`c`\n"),
         (&[], "x~)\\.[www.a.b:`c~d`", "x\\~).\\[www.a.b:`c~d`\n"),
     ]);
 }

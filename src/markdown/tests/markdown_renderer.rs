@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_renderer.rs` that write a tree that is not normalized (`super`).
 
@@ -255,7 +255,7 @@ fn serializes_ast_variants_and_custom_markdown_options() {
         to_markdown_with_options(&custom, &custom_options).expect("custom options serialize");
     assert_eq!(
         output,
-        "## *a&#xA;b* ##\n\n~~~~rust a ` b\n~~~\ncode\n~~~~\n\n_ _ _ _\n"
+        "*a\nb*\n--\n\n~~~~rust a ` b\n~~~\ncode\n~~~~\n\n_ _ _ _\n"
     );
 
     let nested_heading = Node::Heading(Heading {

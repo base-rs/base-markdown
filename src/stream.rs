@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The shared pull-based semantic event contract.
 use crate::{CodeFence, LineEnding};
@@ -27,6 +27,19 @@ impl Text<'_> {
             Self::Source(range) => source.get(range.clone()).ok_or(StreamError::InvalidRange),
             Self::Literal(value) => Ok(value),
             Self::Value(value) => Ok(value),
+        }
+    }
+
+    /// Whether this value, against its source document, starts with a line ending, read from its
+    /// first byte alone, without resolving it.
+    #[inline]
+    pub(crate) fn starts_with_line_ending(&self, source: &str) -> bool {
+        match self {
+            Self::Source(range) => {
+                range.start < range.end && source.as_bytes().get(range.start) == Some(&b'\n')
+            }
+            Self::Literal(value) => value.starts_with('\n'),
+            Self::Value(value) => value.starts_with('\n'),
         }
     }
 
@@ -267,7 +280,7 @@ pub(crate) fn spells_on_one_line(kind: &EventKind<'_>, source: &str, cell: bool)
         value.resolve(source).expect("document text is validated")
     }
     match kind {
-        EventKind::SoftBreak(_) | EventKind::HardBreak => false,
+        EventKind::HardBreak => false,
         EventKind::Code { value, .. } => {
             !cell || crate::block_parser::table::writable_with_pipes(resolve(value, source))
         }
@@ -327,9 +340,9 @@ pub enum Tag<'a> {
     Paragraph,
     /// A heading level from one through six. Any other level is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
-    /// setext heading, of level 1 or 2, spans lines, so a soft or hard break at any depth in a
-    /// heading of level 3 to 6 has no spelling: such a tree can be built, renders the break as
-    /// anywhere else, and the commit makes the break text.
+    /// setext heading, of level 1 or 2, spans lines, so a hard break at any depth in a heading of
+    /// level 3 to 6 has no spelling: such a tree can be built, renders the break as anywhere else,
+    /// and the commit makes the break text. A line ending in text is written `&#xA;` there.
     Heading(u8),
     /// A block quote.
     BlockQuote,
@@ -347,7 +360,7 @@ pub enum Tag<'a> {
     Item {
         /// Whether it is a task item, checked or not, or `None` for an ordinary item. The checkbox
         /// is written before the item's first paragraph, which must be its first child other than
-        /// separators, and a space after it, unless the paragraph starts with a soft break, as the
+        /// separators, and a space after it, unless the paragraph starts with a line ending, as the
         /// whitespace after a task's marker is the marker's syntax, not text of the paragraph,
         /// which is empty for an empty task, `- [ ]`;
         /// [`Editor::normalize`][crate::Editor::normalize] clears it on an item without one.
@@ -682,20 +695,20 @@ pub enum EventKind<'a> {
     Start(Tag<'a>),
     /// Close the matching container.
     End(TagKind),
-    /// Ordinary decoded text, which holds anything but NUL.
+    /// Ordinary decoded text, which holds anything but NUL. A soft line break is a line ending in
+    /// text, `\n`, as the parser stores each line ending as LF, whether the source wrote it as a
+    /// line ending or as a character reference such as `&#xA;`: the parser continues the text
+    /// before it across one that is a single LF in the source, and gives it as text of its own
+    /// otherwise.
     Text(Text<'a>),
-    /// A soft source line break within inline content. Its value is `\n`, as the parser stores
-    /// each line ending as LF: the renderer renders the value, and the writer writes a line
-    /// ending, which reads back as `\n`.
-    SoftBreak(Text<'a>),
     /// A block separator; conditional separators only terminate nonempty output.
     Separator { value: Text<'a>, conditional: bool },
     /// An explicit hard break, which holds the line ending that ends its line: the parser gives
     /// it a span over its marker, a backslash or the spaces before the line ending, and the line
-    /// ending, and no soft break after it. The renderer renders it as `<br />` and a line ending,
-    /// the writer writes it as `\` and one, and its text is one. A soft break right after one,
-    /// which only an edit gives, is a second line ending, which no paragraph holds, and
-    /// [`Editor::normalize`](crate::Editor::normalize) joins it into the hard break.
+    /// ending. The renderer renders it as `<br />` and a line ending, the writer writes it as `\`
+    /// and one, and its text is one. Text after one that starts with a line ending, which only an
+    /// edit gives, is written with that line ending as `&#xA;`, as a line ending after a line
+    /// ending would make a blank line.
     HardBreak,
     /// A thematic break.
     Rule,
@@ -966,9 +979,6 @@ impl<'s> EventKind<'s> {
                 raw(value) && (value.is_empty() || value.ends_with('\n'))
             }),
             Self::Text(value) | Self::Separator { value, .. } => text(value),
-            // The parser stores each line ending as LF, and the writer writes a soft break as a
-            // line ending, whatever its value, so any other would render as it does not read back.
-            Self::SoftBreak(value) => check(value, &|value| value == "\n"),
             Self::Definition {
                 label,
                 destination,
@@ -1023,7 +1033,6 @@ impl<'s> EventKind<'s> {
             | Self::Definition { .. }
             | Self::Html { block: true, .. } => Class::Flow,
             Self::Text(_)
-            | Self::SoftBreak(_)
             | Self::HardBreak
             | Self::Code { .. }
             | Self::Html { block: false, .. }
@@ -1047,7 +1056,6 @@ impl<'s> EventKind<'s> {
             Self::Start(tag) => EventKind::Start(tag.map_text(map)),
             Self::End(kind) => EventKind::End(kind),
             Self::Text(text) => EventKind::Text(map(text)),
-            Self::SoftBreak(text) => EventKind::SoftBreak(map(text)),
             Self::Separator { value, conditional } => EventKind::Separator {
                 value: map(value),
                 conditional,

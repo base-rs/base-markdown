@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_list_item.rs` that write a tree that is not normalized (`super`).
 
@@ -171,8 +171,8 @@ fn what_writes_nothing_before_a_reference_leaves_it_no_checkbox() {
     }
 }
 
-/// A soft break first in a task item's paragraph is written as a line ending after the checkbox
-/// whatever nodes that write nothing are before it.
+/// A line ending in text first in a task item's paragraph, before other text, is written as it is
+/// after the checkbox whatever nodes that write nothing are before it.
 #[test]
 fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
     let source = "- [ ] a\n  b\n";
@@ -193,6 +193,18 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
                 .unwrap();
             let paragraph = editor.node(first).unwrap().parent().unwrap().id();
             editor.detach(first).unwrap();
+            let line_ending = editor
+                .append_child(paragraph, EventKind::Text(Value::Literal("\n")))
+                .unwrap();
+            editor.detach(line_ending).unwrap();
+            let next = editor
+                .view()
+                .node(paragraph)
+                .unwrap()
+                .children()
+                .map(|node| node.id())
+                .next();
+            editor.attach(paragraph, line_ending, next).unwrap();
             if let Some(kind) = kind.clone() {
                 let next = editor
                     .view()
@@ -205,7 +217,7 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
                 editor.detach(node).unwrap();
                 editor.attach(paragraph, node, next).unwrap();
             }
-            // The writer meets the soft break that starts the paragraph, and what writes nothing,
+            // The writer meets the line ending that starts the paragraph, and what writes nothing,
             // which normalizing removes, in a copy of the tree.
             assert_eq!(
                 base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
@@ -217,8 +229,8 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
 }
 
 /// Only what is written first in an item is judged so: a reference after text, whatever writes
-/// nothing between them, is no checkbox and stays a shortcut, and a second soft break after a
-/// checkbox is written as a reference, as a line ending there would end the paragraph.
+/// nothing between them, is no checkbox and stays a shortcut, and a second line ending in text
+/// after a checkbox is written as a reference, as a line ending there would end the paragraph.
 #[test]
 fn what_is_written_after_another_node_is_not_first_in_an_item() {
     let document = Document::parse(
@@ -262,11 +274,13 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
             .unwrap()
             .next_sibling()
             .map(|node| node.id());
-        let soft = editor
-            .append_child(paragraph, EventKind::SoftBreak(Value::Literal("\n")))
-            .unwrap();
-        editor.detach(soft).unwrap();
-        editor.attach(paragraph, soft, next).unwrap();
+        for _ in 0..2 {
+            let line_ending = editor
+                .append_child(paragraph, EventKind::Text(Value::Literal("\n")))
+                .unwrap();
+            editor.detach(line_ending).unwrap();
+            editor.attach(paragraph, line_ending, next).unwrap();
+        }
         editor.detach(first).unwrap();
         assert_eq!(
             base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
@@ -275,13 +289,13 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
     });
 }
 
-/// Nothing is written for a soft break that is all a task item's paragraph holds but nodes that
-/// write nothing, as normalizing removes it: a line ending would leave a blank line before the list
-/// after it, which makes the list loose, and a reference would read back as text.
+/// A line ending in text that is all a task item's paragraph holds but nodes that write nothing is
+/// content, which normalizing keeps, written as a reference after the checkbox, as a line ending
+/// there would leave a blank line before the list after it, which makes the list loose.
 #[test]
-fn a_break_alone_after_a_checkbox_is_not_written() {
+fn a_line_ending_alone_after_a_checkbox_is_written_as_a_reference() {
     let empty = || EventKind::Text(Value::Literal(""));
-    let soft = || EventKind::SoftBreak(Value::Literal("\n"));
+    let soft = || EventKind::Text(Value::Literal("\n"));
     for kinds in [
         vec![soft()],
         vec![empty(), soft()],
@@ -300,10 +314,10 @@ fn a_break_alone_after_a_checkbox_is_not_written() {
             for kind in &kinds {
                 editor.append_child(paragraph, kind.clone()).unwrap();
             }
-            // The writer meets the soft break alone, which normalizing removes, in a copy of the tree.
+            // The writer meets what writes nothing, which normalizing removes, in a copy of the tree.
             assert_eq!(
                 base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-                "1. [x]\n   - b\n",
+                "1. [x] &#xA;\n   - b\n",
                 "{kinds:?}"
             );
         });

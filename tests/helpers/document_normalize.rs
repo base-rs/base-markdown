@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The helpers that `tests/document_normalize.rs` and the crate's tests taken from it,
 //! `src/markdown/tests/document_normalize.rs`, share, which each includes, so that each is written
@@ -145,7 +145,6 @@ pub(crate) fn describe<T: Tree>(document: &T, node: NodeRef<'_, T::Marker, T::Te
         EventKind::Start(Tag::Document { .. }) => children(),
         EventKind::Start(Tag::Heading(_)) => format!("heading({})", children()),
         EventKind::Start(Tag::TableCell) => format!("cell({})", children()),
-        EventKind::SoftBreak(_) => "soft".into(),
         EventKind::Code { value, language } => format!(
             "code {:?}{}",
             value.resolve(document.source()).unwrap(),
@@ -195,10 +194,6 @@ pub(crate) fn code(
         },
         0..0,
     )
-}
-
-pub(crate) fn soft() -> Result<Event<'static>, StreamError> {
-    event(EventKind::SoftBreak(Text::Literal("\n")), 0..0)
 }
 
 pub(crate) fn hard() -> Result<Event<'static>, StreamError> {

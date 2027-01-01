@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Fixed Markdown escaping rules. Scopes and neighbor predicates are static;
 //! matching allocates nothing and finds a rule's matches as a regular expression whose `after`
@@ -31,7 +31,7 @@ const CARRIAGE_RETURNS: u32 = NEWLINES | PHRASING | TITLES;
 
 /// How a context is read where the rules judge it.
 #[derive(Clone, Copy, Debug)]
-struct Mode {
+struct Mode<'a> {
     /// Whether spaces and tabs may come between a line ending and a candidate that must start a
     /// line. In phrasing, where the first space or tab after a line ending is written as a
     /// character reference, they cannot, as that reference keeps what follows it from starting
@@ -42,12 +42,17 @@ struct Mode {
     carriage_return: bool,
     /// The positions of the input, `start..end`, where a line ending is written as a character
     /// reference, which ends no line, as a CR does not, so that the digits of a list marker after
-    /// one start none: those of text, in phrasing, or of every line ending, in a table cell or an
-    /// ATX heading (#609). The context around the input is output, where a line ending is one.
+    /// one start none: those of every line ending, in a table cell or an ATX heading (#609). The
+    /// context around the input is output, where a line ending is one.
     encoded: (usize, usize),
+    /// The positions of the input, in order, of the other line endings written as character
+    /// references, as after another line ending or before the one that closes the context, which
+    /// end no line either, so that what follows one starts no line, nor is a space before one
+    /// trimmed (#125, #609).
+    lines: &'a [usize],
 }
 
-impl Mode {
+impl<'a> Mode<'a> {
     /// The mode of a context in `scopes` whose input is at `input`.
     fn of(scopes: u32, input: Range<usize>) -> Self {
         let encoded = RULES_OF[usize::from(b'\n')];
@@ -65,7 +70,17 @@ impl Mode {
             } else {
                 (0, 0)
             },
+            lines: &[],
         }
+    }
+    /// This mode, with the line endings at `lines` written as character references.
+    fn with_lines(self, lines: &'a [usize]) -> Self {
+        Self { lines, ..self }
+    }
+    /// Whether a line ending at `position` is written as a character reference.
+    fn encoded_at(self, position: usize) -> bool {
+        (self.encoded.0..self.encoded.1).contains(&position)
+            || !self.lines.is_empty() && self.lines.binary_search(&position).is_ok()
     }
     /// Whether `byte` ends a line in the context.
     fn line_ending(self, byte: u8) -> bool {
@@ -76,29 +91,36 @@ impl Mode {
         value
             .get(position)
             .is_some_and(|byte| self.line_ending(byte))
-            && !(self.encoded.0..self.encoded.1).contains(&position)
+            && !self.encoded_at(position)
     }
-    #[cfg(test)]
+}
+
+#[cfg(test)]
+impl Mode<'static> {
     const ALL: [Self; 4] = [
         Self {
             indented: false,
             carriage_return: false,
             encoded: (0, 0),
+            lines: &[],
         },
         Self {
             indented: false,
             carriage_return: true,
             encoded: (0, 0),
+            lines: &[],
         },
         Self {
             indented: true,
             carriage_return: false,
             encoded: (0, 0),
+            lines: &[],
         },
         Self {
             indented: true,
             carriage_return: true,
             encoded: (0, 0),
+            lines: &[],
         },
     ];
 }
@@ -287,13 +309,10 @@ const RULE_LIST: &[Rule] = &[
     // the line ending that ends a block is trimmed or makes a blank line.
     rule!(b'\n', Previous(b'\n'), A, PHRASING | TITLES, 0),
     rule!(b'\n', B, After::Closing, PHRASING, 0),
-    // A table row is one line.
+    // A table row is one line. Elsewhere in phrasing, a line ending in text is written as it is,
+    // which reads back as the text it continues, and a destination's, title's or label's too, as a
+    // label matches its definition as written.
     rule!(b'\n', B, A, bit(TableCell), 0),
-    // A line ending in text reads back as text only as a reference, as one written as it is is
-    // a soft break, which image text renders as a space (#483, #609). A soft break is a line
-    // ending, and a destination's, title's or label's line ending is written as it is, as a label
-    // matches its definition as written.
-    rule!(b'\n', B, A, PHRASING, bit(Break) | FULL_SPANS),
     rule!(b' ', B, Set(b"\n"), PHRASING, bit(TableCell)),
     rule!(b' ', Previous(b'\n'), A, PHRASING | TITLES, bit(TableCell)),
     rule!(b' ', Before::Start, A, TRIMMED | bit(HeadingAtx), 0),
@@ -546,7 +565,7 @@ impl Rule {
     /// rule that needs a certain byte next to its own cannot match without it (#304). A line start
     /// that `mode` lets spaces and tabs come before can be further away, so it is not judged, and
     /// a carriage return ends a line only where `mode` says it does (#372).
-    fn may_match(&self, mode: Mode, near: &Near) -> bool {
+    fn may_match(&self, mode: Mode<'_>, near: &Near) -> bool {
         let has = |byte: u8| near.window.contains(byte);
         let before = match self.before {
             Before::Previous(byte) => near.before(byte, self.byte),
@@ -568,11 +587,14 @@ impl Rule {
     /// that starts a line can match again, as `-` does in `-\n- a` (#348). What comes before it
     /// is part of the match, which a later match cannot start in: a line ending escaped after
     /// another no longer makes a blank line with the next.
-    fn at(&self, value: Context<'_>, position: usize, mode: Mode) -> Option<Range<usize>> {
+    fn at(&self, value: Context<'_>, position: usize, mode: Mode<'_>) -> Option<Range<usize>> {
         let start = match self.before {
             Before::Any => position,
             Before::Previous(byte) => {
-                if position == 0 || value.get(position - 1) != Some(byte) {
+                if position == 0
+                    || value.get(position - 1) != Some(byte)
+                    || byte == b'\n' && mode.encoded_at(position - 1)
+                {
                     return None;
                 }
                 position - 1
@@ -608,11 +630,15 @@ impl Rule {
         let next = value.get(position + 1);
         let follows = match self.after {
             After::Any => true,
-            After::Set(set) => next
-                .is_some_and(|byte| set.contains(&byte) && (byte != b'\r' || mode.carriage_return)),
-            After::LineEnd => next.is_none_or(|byte| mode.line_ending(byte)),
+            After::Set(set) => next.is_some_and(|byte| {
+                set.contains(&byte)
+                    && (byte != b'\r' || mode.carriage_return)
+                    && (byte != b'\n' || !mode.encoded_at(position + 1))
+            }),
+            After::LineEnd => next.is_none() || mode.ends_line(value, position + 1),
             After::SpaceOrEnd => {
-                next.is_none_or(|byte| matches!(byte, b' ' | b'\t') || mode.line_ending(byte))
+                next.is_none_or(|byte| matches!(byte, b' ' | b'\t'))
+                    || mode.ends_line(value, position + 1)
             }
             After::Entity => next.is_some_and(|byte| byte == b'#' || byte.is_ascii_alphabetic()),
             After::Html => next.is_some_and(|byte| {
@@ -636,7 +662,7 @@ impl Rule {
     fn matches<'a>(
         &'a self,
         value: Context<'a>,
-        mode: Mode,
+        mode: Mode<'a>,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
         self.matches_from(value, 0, mode)
     }
@@ -647,7 +673,7 @@ impl Rule {
         &'a self,
         value: Context<'a>,
         from: usize,
-        mode: Mode,
+        mode: Mode<'a>,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
         self.matches_between(value, from..usize::MAX, mode)
     }
@@ -657,7 +683,7 @@ impl Rule {
         &'a self,
         value: Context<'a>,
         Range { start: from, end }: Range<usize>,
-        mode: Mode,
+        mode: Mode<'a>,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
         let mut search = from;
         let mut minimum = from;
@@ -685,7 +711,7 @@ impl Rule {
         value: Context<'_>,
         range: Range<usize>,
         position: usize,
-        mode: Mode,
+        mode: Mode<'_>,
     ) -> usize {
         let mut restart = range.start;
         let mut below = position;
@@ -705,13 +731,16 @@ impl Rule {
 /// Collect the escapes `input` needs between `before`, the text before it, and `after`. Positions
 /// count from the start of `before`, which is the text a construct written before the output
 /// starts with, such as the line ending before a paragraph, and then the output before `input`.
-/// Returns the bytes of `input`.
+/// `encoded_lines` holds, in order, the positions of line endings in the input that the caller
+/// writes as character references, to which those that the rules write so are added first, so
+/// that the other rules judge the line endings as written. Returns the bytes of `input`.
 pub(super) fn collect(
     [lead, before_text]: [&str; 2],
     input: &str,
     after: &str,
     scopes: u32,
     output: &mut Vec<(usize, EscapeInfos)>,
+    encoded_lines: &mut Vec<usize>,
 ) -> Bytes {
     let value = Context([
         lead.as_bytes(),
@@ -767,35 +796,62 @@ pub(super) fn collect(
     } else {
         end
     };
+    // A macro rather than a closure, so that both uses below are inlined, as a closure taking the
+    // mode was not once the mode held its encoded lines.
+    macro_rules! apply {
+        ($byte:expr, $mode:expr) => {{
+            let (byte, mode): (u8, Mode<'_>) = ($byte, $mode);
+            let (from, to) = RULES_OF[usize::from(byte)];
+            for rule in &RULES[usize::from(from)..usize::from(to)] {
+                if !rule.active(scopes) || !rule.may_match(mode, &near) {
+                    continue;
+                }
+                // A rule that needs a byte after its own that the input does not have matches
+                // only at the input's last byte, before what follows the input.
+                let range = match (rule.before, rule.after) {
+                    (Before::Line | Before::Digits, _) => start..lines.min(end),
+                    (Before::Any, After::Set(&[next])) if !bytes.contains(next) => {
+                        end.saturating_sub(1).max(start)..end
+                    }
+                    _ => start..end,
+                };
+                // A candidate is the rule's byte, which a short range is cheaper to look through
+                // than the context is to scan (`Rule::find`).
+                if range != (start..end)
+                    && !range
+                        .clone()
+                        .any(|position| value.get(position) == Some(rule.byte))
+                {
+                    continue;
+                }
+                rule.collect(value, range, mode, output);
+            }
+        }};
+    }
     let mut bits = present.0 & RULE_BITS;
+    // The line endings first, so that the other rules judge those written as references so, as
+    // they judge those that the caller writes so.
+    let newline = SLOTS[usize::from(b'\n')];
+    if bits & newline != 0 {
+        bits &= !newline;
+        let from = output.len();
+        apply!(b'\n', mode.with_lines(encoded_lines));
+        if mode.encoded != (before, end) {
+            encoded_lines.extend(
+                output[from..]
+                    .iter()
+                    .map(|&(position, _)| position)
+                    .filter(|&position| position >= before),
+            );
+            encoded_lines.sort_unstable();
+            encoded_lines.dedup();
+        }
+    }
+    let mode = mode.with_lines(encoded_lines);
     while bits != 0 {
         let byte = SLOT_BYTES[bits.trailing_zeros() as usize];
         bits &= bits - 1;
-        let (from, to) = RULES_OF[usize::from(byte)];
-        for rule in &RULES[usize::from(from)..usize::from(to)] {
-            if !rule.active(scopes) || !rule.may_match(mode, &near) {
-                continue;
-            }
-            // A rule that needs a byte after its own that the input does not have matches
-            // only at the input's last byte, before what follows the input.
-            let range = match (rule.before, rule.after) {
-                (Before::Line | Before::Digits, _) => start..lines.min(end),
-                (Before::Any, After::Set(&[next])) if !bytes.contains(next) => {
-                    end.saturating_sub(1).max(start)..end
-                }
-                _ => start..end,
-            };
-            // A candidate is the rule's byte, which a short range is cheaper to look through
-            // than the context is to scan (`Rule::find`).
-            if range != (start..end)
-                && !range
-                    .clone()
-                    .any(|position| value.get(position) == Some(rule.byte))
-            {
-                continue;
-            }
-            rule.collect(value, range, mode, output);
-        }
+        apply!(byte, mode);
     }
     bytes
 }
@@ -806,7 +862,7 @@ impl Rule {
         &self,
         value: Context<'_>,
         Range { start, end }: Range<usize>,
-        mode: Mode,
+        mode: Mode<'_>,
         output: &mut Vec<(usize, EscapeInfos)>,
     ) {
         let rule = self;
@@ -866,11 +922,11 @@ pub(super) fn strikethrough(scopes: u32) -> bool {
     scopes & PHRASING != 0 && scopes & FULL_SPANS == 0
 }
 
-/// Whether a soft break in `stack` is written as a character reference, as in a table cell, whose
-/// row is one line, or an ATX heading. A line ending in text is written as one wherever phrasing
-/// is.
+/// Whether every line ending in text in `stack` is written as a character reference, as in a table
+/// cell, whose row is one line, or an ATX heading. Elsewhere in phrasing, one is written as it is
+/// but where it would read back otherwise, as after another, which would make a blank line.
 pub(super) fn line_endings_encoded(stack: &[ConstructName]) -> bool {
-    Mode::of(scopes(stack) | bit(Break), 0..1).encoded != (0, 0)
+    Mode::of(scopes(stack), 0..1).encoded != (0, 0)
 }
 
 /// Whether text in `scopes` can form GFM literal autolinks: parsed phrasing outside link and
@@ -888,7 +944,10 @@ pub(super) fn autolink_literals(scopes: u32) -> bool {
 /// so a run escapes whole when it can close, or when it has two tildes and can open, as the
 /// sequences of strikethrough are two tildes and can also close. A single tilde that can only open
 /// is written as it is, since every run that could close it is escaped. A longer run never pairs,
-/// unless an escape such as the one at the start of a line splits it, so then it escapes whole.
+/// unless an escape such as the one at the start of a line splits it, so then it escapes whole,
+/// as does a run that starts `input` where `split_before`: the output before ends with tildes of
+/// the same run, one escaped, as where a tree as parsed splits a run into sibling texts, so that
+/// it is written as the run whole would be.
 /// A single tilde between letters or digits, as in `a~b`, pairs only where one tilde forms
 /// strikethrough (`single`, [`crate::Strikethrough::SingleOrDouble`]), so it is written as it is
 /// elsewhere (#293).
@@ -896,7 +955,7 @@ pub(super) fn tildes(
     input: &str,
     start: usize,
     [before, after]: [Option<char>; 2],
-    single: bool,
+    (single, split_before): (bool, bool),
     applied: &mut Vec<usize>,
 ) {
     use crate::util::char::{classify, Kind};
@@ -924,9 +983,10 @@ pub(super) fn tildes(
             None => before.map_or(Kind::Whitespace, classify),
         };
         let first = cursor;
-        let split = run
-            .clone()
-            .any(|at| contains(applied, &mut cursor, start + at));
+        let split = run.start == 0 && split_before
+            || run
+                .clone()
+                .any(|at| contains(applied, &mut cursor, start + at));
         let next = match input[run.end..].chars().next() {
             Some(_) if contains(applied, &mut cursor, start + run.end) => Kind::Punctuation,
             Some(character) => classify(character),
@@ -1143,10 +1203,27 @@ mod tests {
                     &value[end..],
                     bit(scope),
                     &mut actual,
+                    &mut Vec::new(),
                 );
                 let mut expected = Vec::new();
-                let mode = Mode::of(bit(scope), start..end);
+                let plain = Mode::of(bit(scope), start..end);
+                // The line endings that the rules write as references, which the other rules
+                // judge so.
+                let lines: Vec<_> = RULES
+                    .iter()
+                    .filter(|rule| rule.byte == b'\n' && rule.active(bit(scope)))
+                    .flat_map(|rule| rule.matches(context, plain).map(|(_, position)| position))
+                    .filter(|&position| position >= start && position < end)
+                    .filter(|_| plain.encoded != (start, end))
+                    .collect::<alloc::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
                 for rule in RULES.iter().filter(|rule| rule.active(bit(scope))) {
+                    let mode = if rule.byte == b'\n' {
+                        plain
+                    } else {
+                        plain.with_lines(&lines)
+                    };
                     for (_, position) in rule.matches(context, mode) {
                         if position >= start.saturating_sub(1) && position < end {
                             expected.push((

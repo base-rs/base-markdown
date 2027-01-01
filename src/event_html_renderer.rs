@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! One HTML writer for parser events and document traversal.
 use crate::stream::{Class, Event, EventKind, StreamError, Tag, TagKind, Text};
@@ -133,7 +133,7 @@ pub struct EventHtmlRenderer<'a, W> {
     // The checkbox of the task item just opened, written at the start of its first paragraph.
     task: Option<bool>,
     // Whether a checkbox was just written, so that a space follows it before what the paragraph
-    // holds, unless that starts with a soft break, whose line ending follows it directly, as the
+    // holds, unless that is text that starts with a line ending, which follows it directly, as the
     // whitespace after the marker is task syntax, not text, which the renderer writes as one
     // space, as cmark-gfm does.
     checkbox_space: bool,
@@ -791,7 +791,8 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             self.task = None;
         }
         if core::mem::take(&mut self.checkbox_space)
-            && !matches!(event.kind, EventKind::SoftBreak(_))
+            && !matches!(&event.kind, EventKind::Text(value)
+                if value.starts_with_line_ending(self.source))
         {
             self.write(" ")?;
         }
@@ -822,15 +823,26 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     return Err(StreamError::Unbalanced);
                 }
                 match kind {
-                    // A line ending in an image's alternative text is a space in the attribute, as
-                    // in cmark-gfm, and so is a hard break (#528).
-                    EventKind::SoftBreak(_) if self.images != 0 => self.write(" "),
-                    EventKind::Text(value) | EventKind::SoftBreak(value) => self.escaped(
-                        value
+                    EventKind::Text(value) => {
+                        let value = value
                             .resolve(self.source)
-                            .expect("event values are source-valid"),
-                        true,
-                    ),
+                            .expect("event values are source-valid");
+                        if self.images != 0 && value.contains('\n') {
+                            // A line ending in an image's alternative text is a space in the
+                            // attribute, as in cmark-gfm, whether the source wrote it as one or
+                            // as a character reference, as alternative text is one line of
+                            // description; so is a hard break (#528).
+                            for (index, line) in value.split('\n').enumerate() {
+                                if index != 0 {
+                                    self.write(" ")?;
+                                }
+                                self.escaped(line, true)?;
+                            }
+                            Ok(())
+                        } else {
+                            self.escaped(value, true)
+                        }
+                    }
                     EventKind::Separator { value, conditional } => {
                         // A separator first in a table or its first part leaves it no first
                         // part or row, so the table declares no columns.
